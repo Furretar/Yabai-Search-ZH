@@ -38,6 +38,7 @@ def _clone_definition(definition: dict, entry: dict, taiwan: bool) -> dict:
         {
             "pinyin": group.get("pinyin") or "",
             "senses": list(group.get("senses") or []),
+            **({"pinyin_taiwan": group["pinyin_taiwan"]} if group.get("pinyin_taiwan") else {}),
         }
         for group in definition.get("groups") or []
     ]
@@ -107,6 +108,7 @@ def _merge_entry(target: dict, addition: dict, taiwan: bool) -> None:
                     {
                         "pinyin": group.get("pinyin") or "",
                         "senses": list(group.get("senses") or []),
+                        **({"pinyin_taiwan": group["pinyin_taiwan"]} if group.get("pinyin_taiwan") else {}),
                     }
                 )
                 continue

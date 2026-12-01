@@ -272,6 +272,10 @@ ZHWIKTIONARY_DB_PATH = DICTIONARIES_DIR / "zhwiktionary.sqlite"
 # scripts/download-dictionaries/import_jpwiktionary.py.
 JPWIKTIONARY_DB_PATH = DICTIONARIES_DIR / "jpwiktionary.sqlite"
 
+# The AI-generated Japanese dictionary ("日本語 (AI生成)"), built from data/ai-dictionaries/ja/.../ja.csv by
+# scripts/download-dictionaries/import_ja_ai.py (made by scripts/ai-dictionaries/translate_ja.py).
+JA_AI_DB_PATH = DICTIONARIES_DIR / "ja_ai.sqlite"
+
 # The clean Baidu Hanyu database, converted from the base database (data/dl-base-dictionaries/baidu.sqlite, built from
 # the scrape by ~/.links/projects/baidu-scraper/scripts/import_baidu.py) by scripts/download-dictionaries/import_baidu.py.
 # The site reads its view `words_with_definition` (every word that has a definition) and `senses_text` (the text of each sense).
@@ -902,6 +906,32 @@ _SOURCE_QUERIES = [
         "split_pinyin": False,
         "count_sql": "SELECT COUNT(*) FROM headwords",
     },
+    {
+        # AI-generated Japanese definitions of every headword the other dictionaries define (see the AI section of
+        # AGENTS.md). Last in the registry and ranked last (trait "last"): every human-made dictionary comes first.
+        "label": "日本語 (AI生成)",
+        "anchor": "ja_ai",
+        "lang": "japanese",
+        "database": JA_AI_DB_PATH,
+        "sql": "SELECT word FROM headwords WHERE word IN ({ph})",
+        "like_sql": "SELECT DISTINCT word FROM headwords "
+                    "WHERE word LIKE ? ESCAPE '\\' ORDER BY word",
+        "prefix_sql": "SELECT word, traditional, simplified, pinyin FROM headwords "
+                      "WHERE word LIKE ? ESCAPE '\\'",
+        "head_fts_sql": "SELECT DISTINCT word FROM headwords "
+                        "WHERE word LIKE ? ESCAPE '\\'",
+        "all_sql": "SELECT DISTINCT word FROM headwords WHERE word <> ''",
+        "segment_sql": "SELECT word FROM headwords",
+        "repeat": 1,
+        "sense_sql": "SELECT word, position, text, reading FROM senses WHERE word IN ({ph}) ORDER BY position",
+        "cls_sql": _CLASSIFIERS_SQL,
+        "forms_sql": None,
+        "pinyin_sql": "SELECT pinyin FROM headwords WHERE word = ? AND pinyin <> '' LIMIT 1",
+        "pinyin_batch_sql": "SELECT word, pinyin FROM headwords WHERE word IN ({ph}) AND pinyin <> ''",
+        "pinyin_rows_sql": "SELECT word, simplified, pinyin FROM headwords WHERE pinyin <> ''",
+        "split_pinyin": True,
+        "count_sql": "SELECT COUNT(DISTINCT simplified) FROM headwords",
+    },
 ]
 
 
@@ -981,6 +1011,9 @@ _SOURCE_TRAITS: dict[str, dict] = {
         "lookup_url_char": "https://hanyu.baidu.com/hanyu-page/zici/s?ptype=zici&wd=",
     },
     "unihan": {"definition_grams": True},
+    # Lowest priority everywhere (maintainer, 2026-12-01): after every other dictionary in the result order and
+    # the Dictionaries panel.
+    "ja_ai": {"head_grams": "ja_ai_head", "last": True, "pinyin_keys": True},
 }
 for _source in _SOURCE_QUERIES:
     _source.update(_SOURCE_TRAITS.get(_source["anchor"], {}))
@@ -1096,6 +1129,12 @@ _SOURCE_SCANS: dict[str, dict[str, str]] = {
         "reading_words": "SELECT word FROM chars WHERE mandarin IS NOT NULL AND mandarin <> ''",
         "defined_words": "SELECT DISTINCT word FROM senses WHERE text <> ''",
         "definitions": "SELECT word, text FROM senses WHERE text <> ''",
+    },
+    "ja_ai": {
+        "listed_words": "SELECT DISTINCT word FROM headwords WHERE word <> ''",
+        "reading_words": "SELECT word FROM headwords WHERE pinyin <> ''",
+        "defined_words": "SELECT DISTINCT word FROM senses WHERE text <> ''",
+        "headwords": "SELECT DISTINCT word FROM headwords ORDER BY word",
     },
 }
 
@@ -3774,6 +3813,22 @@ def _decorate(entries: list[dict]) -> list[dict]:
     )
     for entry in entries:
         entry["pinyin_taiwan"] = prefilled.get((entry["traditional"], entry["pinyin"]))
+    # Each sense group's reading too (polyphonic words: 只 zhǐ / zhī), so a group heading and the copy button show
+    # the Taiwan reading with the toggle on. Set only when it differs.
+    group_pairs = {
+        (entry["traditional"], group.get("pinyin") or "")
+        for entry in entries
+        for definition in entry.get("definitions", [])
+        for group in definition.get("groups", [])
+        if group.get("pinyin")
+    }
+    group_taiwan = _taiwan_lookup(sorted(group_pairs)) if group_pairs else {}
+    for entry in entries:
+        for definition in entry.get("definitions", []):
+            for group in definition.get("groups", []):
+                reading = group_taiwan.get((entry["traditional"], group.get("pinyin") or ""))
+                if reading:
+                    group["pinyin_taiwan"] = reading
 
     # Words referenced inside the definitions (they render as furigana too), from the same table.
     refs = {
@@ -4284,6 +4339,8 @@ _ANCHOR_ORDER = [s["anchor"] for s in sorted((s for s in _SOURCE_QUERIES if "ord
 def _source_rank(source: dict) -> tuple[int, int]:
     """Sort key matching the result order the UI uses (English before Taiwan)."""
     anchor = source["anchor"]
+    if source.get("last"):
+        return (99, 999)
     return (
         _LANG_ORDER.get(source["lang"], 9),
         _ANCHOR_ORDER.index(anchor) if anchor in _ANCHOR_ORDER else 99,
@@ -5027,15 +5084,13 @@ def _head_grams_version_ok() -> bool:
 
 
 def _is_gram_char(char: str) -> bool:
-    """A Han ideograph or ASCII digit: the characters the gram tables describe exactly (no wildcard or Latin letter)."""
-    code = ord(char)
-    return (
-        0x3400 <= code <= 0x4DBF
-        or 0x4E00 <= code <= 0x9FFF
-        or 0xF900 <= code <= 0xFAFF
-        or 0x20000 <= code <= 0x323AF
-        or "0" <= char <= "9"
-    )
+    """A character the gram tables describe exactly: anything but a Latin letter or a LIKE/wildcard character.
+
+    The tables hold every adjacent pair of every headword and definition, spaces and punctuation included, and LIKE
+    compares them literally except for ASCII case. So Han, digits, spaces and punctuation are exact; a Latin letter
+    (case-folded by LIKE) and the wildcard characters (% _ \\ * ? and their full-width forms) are not.
+    """
+    return not (("a" <= char <= "z") or ("A" <= char <= "Z") or char in "%_\\*?＊？")
 
 
 def _spread_bigrams(form: str, most: int = 8) -> list[str]:
@@ -6909,7 +6964,45 @@ def _anchor_pinyin_sorted(anchor: str) -> tuple[list[str], list[tuple]]:
     cached = _anchor_pinyin_cache.get(anchor)
     if cached is not None and cached[0] == stamp:
         return cached[1], cached[2]
-    rows: list[tuple[str, str, str, str, str]] = []
+    rows = anchor_pinyin_key_rows(anchor)
+    rows.sort(key=lambda row: row[3])
+    keys = [row[3] for row in rows]
+    _anchor_pinyin_cache[anchor] = (stamp, keys, rows)
+    return keys, rows
+
+def _anchor_pinyin_prefix(anchor: str, letters: str) -> list[tuple] | None:
+    """The rows of _anchor_pinyin_sorted(anchor) whose toneless reading starts with `letters`, in the same order;
+    None when the dictionary has no readings.
+
+    A dictionary whose database carries the precomputed table `pinyin_keys` (word, simplified, marked, toneless,
+    numeric; built by its importer with these same functions, rows in the order of its pinyin_rows_sql) is read
+    through that table's index instead: the big AI dictionary (765 thousand readings) took 9 s and 400 MB per
+    process to sort in memory on its first pinyin search (2026-12-01).
+    """
+    source = next((item for item in _SOURCE_QUERIES if item["anchor"] == anchor), None)
+    if source is not None and source.get("pinyin_keys") and _source_present(source):
+        connection = _connect(source["database"])
+        try:
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'pinyin_keys'").fetchone():
+                # ORDER BY toneless, rowid = Python's stable sort of the rows in table order.
+                return connection.execute(
+                    "SELECT word, simplified, marked, toneless, numeric FROM pinyin_keys "
+                    "WHERE toneless >= ? AND toneless < ? ORDER BY toneless, rowid",
+                    (letters, letters + "\uffff"),
+                ).fetchall()
+        finally:
+            connection.close()
+    keys, rows = _anchor_pinyin_sorted(anchor)
+    if not rows:
+        return None
+    return _prefix_rows(keys, rows, letters)
+
+
+def anchor_pinyin_key_rows(anchor: str) -> list[tuple]:
+    """Every (word, simplified, marked, toneless, numeric) row of one dictionary, in its pinyin_rows_sql order,
+    exactly as _anchor_pinyin_sorted computes them (for an importer that stores them as `pinyin_keys`)."""
+    source = next(item for item in _SOURCE_QUERIES if item["anchor"] == anchor)
+    rows = []
     connection = _connect(source["database"])
     try:
         for record in connection.execute(source["pinyin_rows_sql"]):
@@ -6920,15 +7013,12 @@ def _anchor_pinyin_sorted(anchor: str) -> tuple[list[str], list[tuple]]:
                 continue
             marked = _split_pinyin(pinyin) if source.get("split_pinyin") else pinyin
             toneless = to_toneless(marked)
-            if not toneless:
-                continue
-            rows.append((word, simplified, marked, toneless, to_numeric(marked)))
+            if toneless:
+                rows.append((word, simplified, marked, toneless, to_numeric(marked)))
     finally:
         connection.close()
-    rows.sort(key=lambda row: row[3])
-    keys = [row[3] for row in rows]
-    _anchor_pinyin_cache[anchor] = (stamp, keys, rows)
-    return keys, rows
+    return rows
+
 
 def _freq_key(entry: dict) -> tuple:
     """Sort key for frequency: missing frequency last, then rank ascending."""
@@ -6964,11 +7054,11 @@ def pinyin_prefix_entries(query: str, anchor: str, limit: int = 25) -> list[dict
         tones, boundaries = {}, set()
     if not letters or re.fullmatch(r"[a-zü]+", letters) is None:
         return []
-    keys, rows = _anchor_pinyin_sorted(anchor)
-    if not rows:
+    prefix_rows = _anchor_pinyin_prefix(anchor, letters)
+    if prefix_rows is None:
         return []
     found: dict[str, tuple[int, tuple]] = {}
-    for row in _prefix_rows(keys, rows, letters):
+    for row in prefix_rows:
         if parsed:
             rank = _reading_rank(row[4], letters, tones, boundaries)
             if rank is None or rank > 1:

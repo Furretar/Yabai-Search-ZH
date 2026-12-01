@@ -16,6 +16,9 @@ const MOE_GLYPH_RE_APP = /&([A-Za-z0-9][A-Za-z0-9._-]*\.(?:gif|png));/g;
 const _glyphNamesApp = new Map();
 const _glyphCharsApp = new Map();
 function maskGlyphs(text) {
+    // glyphs.js masks both MOE references and IDS sequences ("⿰亻革") with ONE table, which its renderGlyphs()
+    // reads back; this copy is only the fallback when glyphs.js did not load.
+    if (typeof window.maskAllGlyphs === "function") return window.maskAllGlyphs(text);
     return text.replace(MOE_GLYPH_RE_APP, (_whole, name) => {
         let char = _glyphCharsApp.get(name);
         if (char === undefined) {
@@ -50,6 +53,7 @@ const quickPinyin = document.querySelector(".quick-pinyin");
 const quickZhuyin = document.querySelector(".quick-zhuyin");
 const quickChina = document.querySelector('[data-region="china"]');
 const quickTaiwanSquare = document.querySelector('[data-region="taiwan"]');
+const quickRegionBoth = document.querySelector('[data-region="both"]');
 // Descriptions to the right of the controls.
 const scriptDescription = document.getElementById("script-description");
 const toneDescription = document.getElementById("tone-description");
@@ -255,6 +259,10 @@ const state = {
     phonetic: defaultSetting("phonetic", "pinyin"),
     taiwan: defaultSetting("taiwan", false),
     customDicts: defaultSetting("customDicts", false),
+    // The middle choice of the Simplified/Both/Traditional and Mainland/Both/Taiwan switches: both forms (or both
+    // readings) in the headword. script and taiwan keep the last single choice, which the rest of the page follows.
+    scriptBoth: defaultSetting("scriptBoth", false),
+    regionBoth: defaultSetting("regionBoth", false),
     dicts: new Set(), // selected dictionary anchors
     compact: defaultSetting("compact", false),
     lang: defaultSetting("lang", "EN"),
@@ -1617,8 +1625,9 @@ furiganaLayoutObserver.observe(document.body, { childList: true, subtree: true }
 const CROSS_REF = /([^\s|\[\]:/]+)(?:\|([^\s|\[\]:/]+))?\[([^\]]+)\]/g;
 // MOE (and other non-CEDICT) definitions write cross-references as "→word".
 const ARROW_CROSS_REF = /→\s*(\p{Script=Han}+)/gu;
-// A run of Chinese characters inside a definition, e.g. "alternative form of 日".
-const CJK_RUN_RE = /\p{Script=Han}+/gu;
+// A run of Chinese characters inside a definition, e.g. "alternative form of 日". IDS operators (⿰ ...) belong to
+// the run, so "⿰亻革家話" stays one link and glyphs.js can draw the composed character inside it.
+const CJK_RUN_RE = /[\p{Script=Han}\u2ff0-\u2fff\u303e\u31ef]+/gu;
 
 // Append plain definition text, turning Chinese runs into search links. The
 // longest run stays one link, so a word is not split into separate characters.
@@ -1675,7 +1684,8 @@ function appendCrossRefs(fragment, text, taiwanRefs, linkChinese) {
                 : numericToMarked(match[3]);
         // Cross-references ("see also 洪秀全[…]") render as clickable, underlined
         // links that search the referenced word.
-        fragment.append(searchLink(word, furigana(word, reading)));
+        // The label is masked like a headword, so an IDS sequence counts as one character (one reading).
+        fragment.append(searchLink(word, furigana(maskGlyphs(word), reading)));
         last = match.index + match[0].length;
     }
     if (last < text.length) {
@@ -1683,9 +1693,38 @@ function appendCrossRefs(fragment, text, taiwanRefs, linkChinese) {
     }
 }
 
+// A definition that is only a Wikipedia article title, as db.py adds them: "Title (Wikipedia)" (English Wiktionary,
+// the English article) and "タイトル（ウィキペディア）" (Japanese Wiktionary, the Japanese article). The title stays
+// plain text; the "Wikipedia"/"ウィキペディア" label is the link (yellow, underlined), without its brackets.
+const WIKIPEDIA_TITLE_DEFS = [
+    { re: /^(.+?)(\s*\(Wikipedia\))$/, url: "https://en.wikipedia.org/wiki/" },
+    { re: /^(.+?)(（ウィキペディア）)$/, url: "https://ja.wikipedia.org/wiki/" },
+];
+
+function wikipediaTitleDefinition(text) {
+    for (const { re, url } of WIKIPEDIA_TITLE_DEFS) {
+        const match = re.exec(text);
+        if (!match) continue;
+        const fragment = document.createDocumentFragment();
+        const link = document.createElement("a");
+        link.className = "wikipedia-link";
+        link.href = url + encodeURIComponent(match[1].trim().replace(/ /g, "_"));
+        link.target = "_blank";
+        link.rel = "noopener";
+        // "(Wikipedia)" / "（ウィキペディア）": the brackets stay plain, the name inside is the link.
+        const label = /^(\s*[(（])(.*)([)）])$/.exec(match[2]);
+        link.textContent = label[2];
+        fragment.append(match[1], label[1], link, label[3]);
+        return fragment;
+    }
+    return null;
+}
+
 // Build a definition: "word[pinyin]" cross-references (CC-CEDICT and annotated
 // glosses) plus "→word" links (MOE/Wiktionary).
 function renderDefinition(text, taiwanRefs, linkChinese) {
+    const wikipedia = wikipediaTitleDefinition(text);
+    if (wikipedia) return wikipedia;
     const fragment = document.createDocumentFragment();
     let last = 0;
     let match;
@@ -1776,6 +1815,8 @@ function clearResults() {
     paginationTop.replaceChildren();
     paginationTop.hidden = true;
     hint.hidden = true;
+    // Nothing is displayed now, so the bottom separator must not keep the last results' colour or glow.
+    updateFooterSeparator(-1);
 }
 
 // Show the pinyin hint when the query matched Chinese readings exactly - which
@@ -1960,7 +2001,7 @@ function definitionBody(source, taiwanRefs, copy) {
         } else if (showReadings && group.pinyin) {
             const head = document.createElement("div");
             head.className = "def-reading";
-            const syllables = pinyinSyllables(group.pinyin);
+            const syllables = pinyinSyllables(groupReading(group));
             // A dialect group stays as written; a Mandarin group converts
             // token by token, so a Latin token in it is not garbled.
             const tokens =
@@ -1985,7 +2026,7 @@ function definitionBody(source, taiwanRefs, copy) {
                 spellings.append(" (");
                 group.spellings.forEach((word, i) => {
                     if (i) spellings.append(", ");
-                    spellings.append(toneColoredText(word, group.pinyin));
+                    spellings.append(toneColoredText(word, groupReading(group)));
                 });
                 spellings.append(")");
                 head.append(spellings);
@@ -2021,17 +2062,25 @@ function definitionBody(source, taiwanRefs, copy) {
             }
             if (copy && text) {
                 // Prefer the reading attached to this sense group (polyphonic
-                // words), falling back to the entry's main reading.
+                // words), falling back to the entry's main reading. Both are the
+                // shown ones: the Taiwan reading with the Taiwan toggle on.
+                const alt = copy.alt;
+                const first = alt ? alt.first : null;
+                const shown = first ? variantGroupReading(group, first) : groupReading(group) || copy.reading;
+                // The page moves a label such as "(figurative)" behind the definition as a small note; the copy keeps
+                // the definition as the dictionary wrote it, label first.
+                const copied = item.note && item.original ? String(item.original).trim() : text;
+                // A switch on Both: the copy carries both pairs, "sù zhì (sù zhí)" and "素质 (素質)", like the headword.
+                const altShown = alt ? variantGroupReading(group, alt) : "";
+                const firstWord = first ? first.form : copy.word;
                 line.append(
                     copyDefinitionButton(
-                        copyReading(
-                            group.pinyin || copy.reading,
-                            copy.word,
-                            !copy.pinyin_no_tone,
-                        ),
-                        copy.word,
-                        text,
-                        group.pinyin || copy.reading
+                        alt
+                            ? `${copyReading(shown, firstWord, !copy.pinyin_no_tone)} (${copyReading(altShown, alt.form, !copy.pinyin_no_tone)})`
+                            : copyReading(shown, copy.word, !copy.pinyin_no_tone),
+                        alt ? `${firstWord} (${alt.form})` : copy.word,
+                        copied,
+                        shown
                     )
                 );
             }
@@ -2106,7 +2155,7 @@ function definitionBody(source, taiwanRefs, copy) {
 // name links the article instead of a Wiktionary page that does not exist.
 const WIKIPEDIA_URL = "https://zh.wikipedia.org/wiki/";
 
-function definitionsBlock(source, taiwanRefs, word, reading, forms = []) {
+function definitionsBlock(source, taiwanRefs, word, reading, forms = [], alt = null) {
     const block = document.createElement("div");
     block.className = "def-source";
     // Imported dictionaries preserve their source line breaks; official
@@ -2137,7 +2186,7 @@ function definitionsBlock(source, taiwanRefs, word, reading, forms = []) {
         name.href = `/about#${encodeURIComponent(source.anchor)}`;
     }
     name.textContent = source.label;
-    block.append(name, definitionBody(source, taiwanRefs, { reading, word, forms }));
+    block.append(name, definitionBody(source, taiwanRefs, { reading, word, forms, alt }));
     return block;
 }
 
@@ -2286,23 +2335,23 @@ function toggleEntryDict(row, entry, anchor) {
     fillEntryRow(row, entry);
 }
 
-// True when any text shown for this entry uses an IDS (⿰) description.
+// True when any text shown for this entry uses an IDS description (⿰, ⿱, ... ⿿).
+const IDS_OPERATOR_RE = /[\u2ff0-\u2fff]/;
 function hasIdsChars(entry) {
-    if ((entry.simplified || "").includes("⿰") || (entry.traditional || "").includes("⿰")) {
-        return true;
-    }
+    const has = (text) => IDS_OPERATOR_RE.test(text || "");
+    if (has(entry.simplified) || has(entry.traditional)) return true;
     for (const source of entry.definitions || []) {
         for (const text of source.defs || []) {
-            if (text.includes("⿰")) return true;
+            if (has(text)) return true;
         }
         for (const group of source.groups || []) {
             for (const text of group.senses || []) {
-                if (text.includes("⿰")) return true;
+                if (has(text)) return true;
             }
         }
     }
     for (const form of entry.forms || []) {
-        if ((form.traditional || "").includes("⿰")) return true;
+        if (has(form.traditional)) return true;
     }
     return false;
 }
@@ -2467,6 +2516,7 @@ function mergeSharedGroups(blocks, headword = "") {
             }
             groups.push({
                 pinyin: reading,
+                pinyin_taiwan: group.pinyin_taiwan,
                 senses: [...senses],
                 spellings: label ? [label] : [],
             });
@@ -2518,6 +2568,7 @@ function mergeVariantBlocks(blocks) {
         blockGroups.forEach((group, index) => {
             groups.push({
                 pinyin: group.pinyin || "",
+                pinyin_taiwan: group.pinyin_taiwan,
                 senses: [...(group.senses || [])],
                 ...(index === 0 ? { variantTitle: variant } : {}),
             });
@@ -2650,6 +2701,81 @@ function entryRow(entry) {
     return row;
 }
 
+// The (form, reading) pairs the headword shows: the first plain, any further ones in brackets. With the Simplified/Both/
+// Traditional switch on Both, the traditional form follows the simplified one; with Mainland/Both/Taiwan on Both, the
+// Taiwan reading follows the Mainland one. When both switches are on Both the pairs match as 素质 sùzhì (素質 sùzhí);
+// when only one is, the other side repeats ("汉 hàn (漢 hàn)", "汉 hàn (汉 hán)"). A pair that repeats the first
+// shows once. A dialect reading or a headword drawn from pictures keeps its single form.
+function headVariants(entry) {
+    const single = [
+        {
+            form: state.script === "traditional" ? entry.traditional : entry.simplified,
+            reading: state.taiwan && entry.pinyin_taiwan ? entry.pinyin_taiwan : entry.pinyin,
+            region: state.taiwan ? "taiwan" : "mainland",
+        },
+    ];
+    if ((!state.scriptBoth && !state.regionBoth) || entry.pinyin_label || (entry.ids_images && entry.ids_images.length)) {
+        return single;
+    }
+    const mainland = { reading: entry.pinyin, region: "mainland" };
+    const taiwan = { reading: entry.pinyin_taiwan || entry.pinyin, region: "taiwan" };
+    const forms = state.scriptBoth
+        ? [entry.simplified, entry.traditional]
+        : [state.script === "traditional" ? entry.traditional : entry.simplified];
+    const readings = state.regionBoth ? [mainland, taiwan] : [state.taiwan ? taiwan : mainland];
+    let pairs;
+    if (forms.length === 2 && readings.length === 2) {
+        pairs = [
+            { form: forms[0], ...readings[0] },
+            { form: forms[1], ...readings[1] },
+        ];
+    } else if (forms.length === 2) {
+        pairs = forms.map((form) => ({ form, ...readings[0] }));
+    } else {
+        pairs = readings.map((variant) => ({ form: forms[0], ...variant }));
+    }
+    return pairs.filter((pair, i) => i === 0 || pair.form !== pairs[0].form || pair.reading !== pairs[0].reading);
+}
+
+// The reading of one sense group for one headword variant: the group's own Taiwan reading for a Taiwan variant.
+function variantGroupReading(group, variant) {
+    if (variant.region === "taiwan") return group.pinyin_taiwan || group.pinyin || variant.reading;
+    return group.pinyin || variant.reading;
+}
+
+// When "(漢)" wraps onto its own line, the "(" hangs in the margin one character to the left, so the second form starts
+// exactly under the first. The layout is measured as it naturally falls (class off), then the class is set, so the
+// same width always gives the same answer. It runs after results are added, on resize and when the fonts arrive.
+function alignWrappedVariants() {
+    const wraps = [...results.querySelectorAll(".variant-wrap")];
+    for (const wrap of wraps) {
+        wrap.classList.remove("wrapped");
+        wrap.parentElement.classList.remove("hangs-bracket");
+    }
+    const flags = wraps.map((wrap) => {
+        const first = wrap.parentElement.querySelector(".furigana");
+        const second = wrap.querySelector(".furigana");
+        return Boolean(first && second && second.getBoundingClientRect().top - first.getBoundingClientRect().top > 2);
+    });
+    wraps.forEach((wrap, index) => {
+        wrap.classList.toggle("wrapped", flags[index]);
+        // The headword box scrolls sideways, so it keeps room for the hanging bracket (see .hangs-bracket).
+        wrap.parentElement.classList.toggle("hangs-bracket", flags[index]);
+    });
+}
+let alignVariantsScheduled = false;
+function scheduleAlignVariants() {
+    if (alignVariantsScheduled) return;
+    alignVariantsScheduled = true;
+    requestAnimationFrame(() => {
+        alignVariantsScheduled = false;
+        alignWrappedVariants();
+    });
+}
+new MutationObserver(scheduleAlignVariants).observe(results, { childList: true, subtree: true });
+window.addEventListener("resize", scheduleAlignVariants);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleAlignVariants);
+
 // (Re)fill a result row: the headword, the source chips (as toggles), and the
 // definitions of each dictionary toggled on for this row.
 function fillEntryRow(row, entry) {
@@ -2664,6 +2790,13 @@ function fillEntryRow(row, entry) {
     const longHeadword = [...primaryMasked].length >= 5;
     row.classList.toggle("long-headword", longHeadword);
     const reading = state.taiwan && entry.pinyin_taiwan ? entry.pinyin_taiwan : entry.pinyin;
+    // More than one (form, reading) pair when a switch is on Both (see headVariants).
+    const variants = headVariants(entry);
+    // The copy buttons take both too: altForm is the second pair, with the first one attached.
+    const altForm = variants.length > 1 ? { ...variants[1], first: variants[0] } : null;
+    if (altForm) {
+        row.classList.toggle("long-headword", variants.reduce((sum, v) => sum + [...v.form].length, 0) >= 5);
+    }
 
     // The headword, frequency and source chips form one block, so the frequency
     // stays directly under the headword even when the definitions are long.
@@ -2672,8 +2805,30 @@ function fillEntryRow(row, entry) {
 
     const hanzi = document.createElement("span");
     hanzi.className = "hanzi";
-    if (entry.ids_images && entry.ids_images.length) {
-        hanzi.append(idsHeadword(primary, reading, entry.ids_images, entry));
+    // IDS headwords go through the normal furigana path too: maskGlyphs() makes each sequence one character and
+    // glyphs.js draws it as a copyable <img> (the hand-picked Commons pictures in entry.ids_images are among its
+    // ready-made pictures; the old CSS-mask spans showed a filled box in Firefox for the PNGs without alpha).
+    if (altForm) {
+        hanzi.classList.add("has-variants");
+        const paren = (text) => {
+            const node = document.createElement("span");
+            node.className = "variant-paren";
+            node.textContent = text;
+            return node;
+        };
+        variants.forEach((variant, index) => {
+            const form = furigana(maskGlyphs(variant.form), variant.reading, !entry.pinyin_no_tone, false);
+            if (!index) {
+                hanzi.append(form);
+                return;
+            }
+            // The brackets travel with the form they surround: the line breaks before "(", never between "(" and the
+            // form or before ")".
+            const wrap = document.createElement("span");
+            wrap.className = "variant-wrap";
+            wrap.append(paren("("), form, paren(")"));
+            hanzi.append(" ", wrap);
+        });
     } else {
         hanzi.append(
             furigana(
@@ -2913,7 +3068,7 @@ function fillEntryRow(row, entry) {
         if (mergedBlocks.has(lead)) {
             if (!mergedDrawn.has(lead)) {
                 defsBox.append(
-                    definitionsBlock(mergedBlocks.get(lead), entry.taiwan_refs, primary, reading, entry.forms || []),
+                    definitionsBlock(mergedBlocks.get(lead), entry.taiwan_refs, primary, reading, entry.forms || [], altForm),
                 );
                 mergedDrawn.add(lead);
                 appendWiktionaryNotes(membersOf(lead));
@@ -2921,7 +3076,7 @@ function fillEntryRow(row, entry) {
             continue;
         }
         const source = blockFor(anchor, blocks);
-        defsBox.append(definitionsBlock(source, entry.taiwan_refs, primary, reading, entry.forms || []));
+        defsBox.append(definitionsBlock(source, entry.taiwan_refs, primary, reading, entry.forms || [], altForm));
         appendWiktionaryNotes([anchor]);
         if (notesAnchors.has(anchor) && notes.length) {
             defsBox.append(...notes);
@@ -3229,6 +3384,11 @@ function entryReading(entry) {
     return state.taiwan && entry.pinyin_taiwan ? entry.pinyin_taiwan : entry.pinyin;
 }
 
+// The reading a sense group shows (its pregenerated Taiwan reading with the Taiwan toggle on).
+function groupReading(group) {
+    return state.taiwan && group.pinyin_taiwan ? group.pinyin_taiwan : group.pinyin || "";
+}
+
 // Copy one dictionary block and tag it with the traditional headword and reading
 // of the entry it came from. Merged rows use these tags to keep each traditional
 // spelling's definitions in its own group.
@@ -3242,6 +3402,7 @@ function cloneDefinition(source, entry) {
         reading: source.reading || entryReading(entry),
         groups: (source.groups || []).map((group) => ({
             pinyin: group.pinyin,
+            pinyin_taiwan: group.pinyin_taiwan,
             senses: [...(group.senses || [])],
         })),
         defs: [...(source.defs || [])],
@@ -3283,7 +3444,7 @@ function mergeEntry(target, addition) {
         for (const group of source.groups || []) {
             const existing = block.groups.find((g) => g.pinyin === group.pinyin);
             if (!existing) {
-                block.groups.push({ pinyin: group.pinyin, senses: [...group.senses] });
+                block.groups.push({ pinyin: group.pinyin, pinyin_taiwan: group.pinyin_taiwan, senses: [...group.senses] });
                 continue;
             }
             for (const sense of group.senses || []) {
@@ -4803,11 +4964,7 @@ function renderParsed(tokens) {
             dialect = entry.pinyin_label || "";
             const text = scriptText(token);
             const reading = state.taiwan && entry.pinyin_taiwan ? entry.pinyin_taiwan : entry.pinyin;
-            if (entry.ids_images && entry.ids_images.length) {
-                node.append(idsHeadword(text, reading, entry.ids_images, entry));
-            } else {
-                node.append(furigana(text, reading, !entry.pinyin_no_tone));
-            }
+            node.append(furigana(maskGlyphs(text), reading, !entry.pinyin_no_tone));
             node.classList.add("clickable");
             node.addEventListener("click", () => {
                 setTitle(text);
@@ -4991,9 +5148,12 @@ async function fetchAnnotate(text) {
     }
 }
 
+// Opening the sentence's first word is only a default. If the user has searched something since (clicked one of
+// the words that were parsed first, or typed), searchSeq has moved on and that choice must stay.
 async function annotate(text) {
     releaseClearScrollGuard();
     clearResults();
+    const startedSeq = searchSeq;
     const longText = text.length > ANNOTATE_DIRECT_LEN && CJK_RE.test(text);
     const hasSpace = text.includes(" ");
 
@@ -5007,20 +5167,22 @@ async function annotate(text) {
             const renderStart = performance.now();
             renderParsed(data.tokens);
             recordPhase("renderParsed total", renderStart, { tokens: data.tokens.length });
-            if (data.tokens[0].text !== text) await search(data.tokens[0].text);
+            if (data.tokens[0].text !== text && searchSeq === startedSeq) await search(data.tokens[0].text);
         }
         restoreScroll();
         return;
     }
 
     if (!hasSpace) {
-        const found = await search(text);
-        if (!found && CJK_RE.test(text)) {
+        const ownSearch = search(text);
+        const ownSeq = searchSeq;
+        const found = await ownSearch;
+        if (!found && CJK_RE.test(text) && searchSeq === ownSeq) {
             // Fall back to annotation in case the word is a multi-token phrase
             // without spaces (e.g. "我是中国人").
             const data = await fetchAnnotate(text);
             if (data.aborted) return;
-            if (data.tokens && data.tokens.length > 1) {
+            if (data.tokens && data.tokens.length > 1 && searchSeq === ownSeq) {
                 renderParsed(data.tokens);
                 if (data.tokens[0].text !== text) {
                     await search(data.tokens[0].text);
@@ -5033,6 +5195,7 @@ async function annotate(text) {
 
     const annotatePromise = fetchAnnotate(text);
     const searchPromise = search(text);
+    const ownSeq = searchSeq; // search() takes its number synchronously
     const data = await annotatePromise;
     if (data.aborted) {
         searchPromise.catch(() => {});
@@ -5040,7 +5203,9 @@ async function annotate(text) {
     }
     if (data.tokens && data.tokens.length > 1) renderParsed(data.tokens);
     const found = await searchPromise;
-    if (!found && data.tokens && data.tokens.length && data.tokens[0].text !== text) {
+    // A word clicked from the parsed sentence starts its own search, so the sentence's slower one must not then
+    // replace it with the first word.
+    if (!found && searchSeq === ownSeq && data.tokens && data.tokens.length && data.tokens[0].text !== text) {
         await search(data.tokens[0].text);
     }
     restoreScroll();
@@ -5201,6 +5366,8 @@ function loadPrefs() {
         state.phonetic = phonetic === "zhuyin" || phonetic === "pinyin" ? phonetic : defaultSetting("phonetic", "pinyin");
         state.taiwan = savedBool("yabai-search-taiwan", defaultSetting("taiwan", false));
         state.customDicts = savedBool("yabai-search-custom-dicts", defaultSetting("customDicts", false));
+        state.scriptBoth = savedBool("yabai-search-script-both", defaultSetting("scriptBoth", false));
+        state.regionBoth = savedBool("yabai-search-region-both", defaultSetting("regionBoth", false));
         state.compact = savedBool("yabai-search-compact", defaultSetting("compact", false));
         // Auto Clipboard is remembered across page loads. The watcher only
         // reads when the switch is on, so turning it off stops all access.
@@ -5248,6 +5415,8 @@ function savePrefs() {
     if (settingsFromUrl) return;
     try {
         localStorage.setItem("yabai-search-script", state.script);
+        localStorage.setItem("yabai-search-script-both", String(state.scriptBoth));
+        localStorage.setItem("yabai-search-region-both", String(state.regionBoth));
         localStorage.setItem("yabai-search-tone", String(state.toneColoring));
         localStorage.setItem("yabai-search-phonetic", state.phonetic);
         localStorage.setItem("yabai-search-taiwan", String(state.taiwan));
@@ -5353,11 +5522,12 @@ function applySettingsFromUrl() {
 // squares always keep their own palette.
 function updateQuickToggles() {
     if (!quickSquares.length) return;
-    const traditional = state.script === "traditional";
+    const traditional = state.script === "traditional" && !state.scriptBoth;
+    // The script and region switches have three choices; "both" is the middle one.
+    const scriptChoice = state.scriptBoth ? "both" : traditional ? "traditional" : "simplified";
+    const regionChoice = state.regionBoth ? "both" : state.taiwan ? "taiwan" : "china";
     for (const square of quickSquares) {
-        const active =
-            square.dataset.script === (traditional ? "traditional" : "simplified");
-        square.setAttribute("aria-pressed", String(active));
+        square.setAttribute("aria-pressed", String(square.dataset.script === scriptChoice));
     }
     // The tone sample follows the script toggle (simplified/traditional) and
     // turns gray when tone coloring is off.
@@ -5371,16 +5541,16 @@ function updateQuickToggles() {
     }
     if (quickPinyin) quickPinyin.setAttribute("aria-pressed", String(state.phonetic === "pinyin"));
     if (quickZhuyin) quickZhuyin.setAttribute("aria-pressed", String(state.phonetic === "zhuyin"));
-    if (quickChina) quickChina.setAttribute("aria-pressed", String(!state.taiwan));
+    if (quickChina) quickChina.setAttribute("aria-pressed", String(regionChoice === "china"));
+    if (quickRegionBoth) quickRegionBoth.setAttribute("aria-pressed", String(regionChoice === "both"));
     if (quickTaiwanSquare) {
-        quickTaiwanSquare.setAttribute("aria-pressed", String(state.taiwan));
+        quickTaiwanSquare.setAttribute("aria-pressed", String(regionChoice === "taiwan"));
     }
     // The active side of each description is gold; the tone row also changes
     // its wording and colour between Off (white) and On (gold).
     if (scriptDescription) {
         for (const word of scriptDescription.querySelectorAll("[data-script]")) {
-            const active = word.dataset.script === (traditional ? "traditional" : "simplified");
-            word.classList.toggle("active", active);
+            word.classList.toggle("active", word.dataset.script === scriptChoice);
         }
     }
     if (toneDescription) {
@@ -5394,8 +5564,7 @@ function updateQuickToggles() {
     }
     if (dialectDescription) {
         for (const word of dialectDescription.querySelectorAll("[data-region]")) {
-            const active = word.dataset.region === (state.taiwan ? "taiwan" : "china");
-            word.classList.toggle("active", active);
+            word.classList.toggle("active", word.dataset.region === regionChoice);
         }
     }
 }
@@ -5457,13 +5626,47 @@ if (menuToggle && menuDropdown) {
     });
 }
 
+// Pick one of the three script choices: Simplified, Both, Traditional.
+function chooseScript(choice) {
+    if (choice === "both") {
+        if (state.scriptBoth) return;
+        state.scriptBoth = true;
+        savePrefs();
+        redraw();
+        updateQuickToggles();
+        return;
+    }
+    if (!state.scriptBoth && state.script === choice) return;
+    state.scriptBoth = false;
+    scriptToggle.checked = choice === "traditional";
+    scriptToggle.dispatchEvent(new Event("change"));
+}
+
+// Pick one of the three region choices: Mainland, Both, Taiwan. Both keeps the search on the last single choice.
+function chooseRegion(choice) {
+    if (choice === "both") {
+        if (state.regionBoth) return;
+        state.regionBoth = true;
+        savePrefs();
+        redraw();
+        updateQuickToggles();
+        return;
+    }
+    const taiwan = choice === "taiwan";
+    if (!state.regionBoth && state.taiwan === taiwan) return;
+    state.regionBoth = false;
+    if (state.taiwan === taiwan) {
+        savePrefs();
+        redraw();
+        updateQuickToggles();
+        return;
+    }
+    taiwanToggle.checked = taiwan;
+    taiwanToggle.dispatchEvent(new Event("change"));
+}
+
 for (const square of quickSquares) {
-    square.addEventListener("click", () => {
-        const script = square.dataset.script;
-        if (state.script === script) return;
-        scriptToggle.checked = script === "traditional";
-        scriptToggle.dispatchEvent(new Event("change"));
-    });
+    square.addEventListener("click", () => chooseScript(square.dataset.script));
 }
 // Tone coloring: one square, toggled on click.
 quickTone.addEventListener("click", () => {
@@ -5483,26 +5686,14 @@ quickZhuyin.addEventListener("click", () => {
 });
 // Region: reuse the Taiwan switch's change handler, so the readings update
 // immediately and Taiwan-only reading matches are refreshed.
-quickChina.addEventListener("click", () => {
-    if (!state.taiwan) return;
-    taiwanToggle.checked = false;
-    taiwanToggle.dispatchEvent(new Event("change"));
-});
-quickTaiwanSquare.addEventListener("click", () => {
-    if (state.taiwan) return;
-    taiwanToggle.checked = true;
-    taiwanToggle.dispatchEvent(new Event("change"));
-});
+quickChina.addEventListener("click", () => chooseRegion("china"));
+if (quickRegionBoth) quickRegionBoth.addEventListener("click", () => chooseRegion("both"));
+quickTaiwanSquare.addEventListener("click", () => chooseRegion("taiwan"));
 // The description text is clickable too. Clicking a script, phonetic, or region
 // word picks that side; clicking the tone label flips tone coloring.
 if (scriptDescription) {
     for (const word of scriptDescription.querySelectorAll("[data-script]")) {
-        word.addEventListener("click", () => {
-            const script = word.dataset.script;
-            if (state.script === script) return;
-            scriptToggle.checked = script === "traditional";
-            scriptToggle.dispatchEvent(new Event("change"));
-        });
+        word.addEventListener("click", () => chooseScript(word.dataset.script));
     }
 }
 if (toneDescription) {
@@ -5523,12 +5714,7 @@ if (phoneticDescription) {
 }
 if (dialectDescription) {
     for (const word of dialectDescription.querySelectorAll("[data-region]")) {
-        word.addEventListener("click", () => {
-            const taiwan = word.dataset.region === "taiwan";
-            if (state.taiwan === taiwan) return;
-            taiwanToggle.checked = taiwan;
-            taiwanToggle.dispatchEvent(new Event("change"));
-        });
+        word.addEventListener("click", () => chooseRegion(word.dataset.region));
     }
 }
 taiwanToggle.addEventListener("change", () => {
@@ -5596,6 +5782,11 @@ if (customDictsButton) {
 // Show the Dictionaries disclosure only when "Custom dictionaries" is on.
 function syncDictPanel() {
     dictPanel.hidden = !state.customDicts;
+    // The compact stuck-to-top panel reveals the section with a class, which
+    // would override `hidden`; drop it when the section is turned off.
+    if (!state.customDicts) {
+        dictPanel.closest(".search-panel")?.classList.remove("show-dictionaries");
+    }
     if (customDictsButton) {
         customDictsButton.setAttribute("aria-pressed", String(state.customDicts));
     }
@@ -5929,18 +6120,21 @@ if (mobileSearchOptionsToggle) {
             ?.closest(".options");
         if (!panel) return;
         setOptionPanelOpen(panel, !panel.classList.contains("open"));
-        if (panel.classList.contains("open")) {
-            setLangOpen(false);
-            // The gear is the only way to reveal the dictionaries section in
-            // the compact stuck-to-top panel.
-            const searchPanel = panel.closest(".search-panel");
-            if (
-                searchPanel &&
-                searchPanel.classList.contains("pulled") &&
-                !searchPanel.classList.contains("docked")
-            ) {
-                searchPanel.classList.add("show-dictionaries");
-            }
+        if (panel.classList.contains("open")) setLangOpen(false);
+        // The gear is the only way to reveal the dictionaries section in the
+        // compact stuck-to-top panel - and only while custom dictionaries are
+        // on, since the section is hidden otherwise. Closing the gear puts it
+        // back out of the way.
+        const searchPanel = panel.closest(".search-panel");
+        if (
+            searchPanel &&
+            searchPanel.classList.contains("pulled") &&
+            !searchPanel.classList.contains("docked")
+        ) {
+            searchPanel.classList.toggle(
+                "show-dictionaries",
+                panel.classList.contains("open") && state.customDicts,
+            );
         }
     });
     const panel = document.getElementById("search-options")?.closest(".options");
@@ -6272,13 +6466,31 @@ for (const dictModeInfo of document.querySelectorAll(".dict-mode-info")) {
     // that overflows it). Put it under `target` (the icon or the switch),
     // right-aligned and kept on screen, so it never covers what it hangs from.
     const placeInfoHelp = (target) => {
-        if (!help || !inMenu) return;
+        if (!help) return;
+        if (!inMenu) {
+            // In the Dictionaries panel the bubble hangs from the icon's right edge; on a narrow phone it would
+            // stick out past the left edge of the screen, so slide it back inside (8 px from either edge).
+            help.style.right = "";
+            help.style.display = "block";
+            const margin = 8;
+            // The visible width without the vertical scrollbar (window.innerWidth includes it, so a bubble
+            // clamped to innerWidth could still hide under a desktop scrollbar).
+            const viewWidth = document.documentElement.clientWidth || window.innerWidth;
+            help.style.maxWidth = `${Math.min(288, viewWidth - 2 * margin)}px`;
+            const box = help.getBoundingClientRect();
+            let shift = 0;
+            if (box.left < margin) shift = margin - box.left;
+            else if (box.right > viewWidth - margin) shift = viewWidth - margin - box.right;
+            if (shift) help.style.right = `${parseFloat(getComputedStyle(help).right) - shift}px`;
+            help.style.display = "";
+            return;
+        }
         // Measure it while shown; it may still be display: none here.
         help.style.display = "block";
         const rect = target.getBoundingClientRect();
         const margin = 8;
         const left = rect.right - help.offsetWidth + 4;
-        const maxLeft = window.innerWidth - help.offsetWidth - margin;
+        const maxLeft = (document.documentElement.clientWidth || window.innerWidth) - help.offsetWidth - margin;
         help.style.left = `${Math.max(margin, Math.min(left, maxLeft))}px`;
         help.style.top = `${rect.bottom + 6}px`;
         help.style.display = "";

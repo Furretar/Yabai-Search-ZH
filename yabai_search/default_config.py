@@ -15,7 +15,7 @@ DEFAULTS: dict[str, list[str]] = {
     "EN": ["cedict", "wiktionary", "unihan"],
     "ZH": ["zhwiktionary", "baidu"],
     "TW": ["moe", "moe_revised"],
-    "JP": ["jpwiktionary"],
+    "JP": ["jpwiktionary", "ja_ai"],
 }
 
 # Display settings for a visitor who has not changed them. Names are the page's own
@@ -27,6 +27,8 @@ SETTINGS: dict[str, object] = {
     "taiwan": False,  # show Taiwan readings instead of Mainland ones
     "tone_coloring": True,  # colour each syllable by its tone
     "custom_dicts": False,  # the custom-dictionary picker; off means the language's DEFAULTS
+    "script_both": False,  # the middle choice of Simplified/Both/Traditional: the traditional form follows the simplified one
+    "region_both": False,  # the middle choice of Mainland/Both/Taiwan: the Taiwan reading follows the Mainland one
     "compact": False,  # one definition per language (always on while custom_dicts is off)
     "auto_clipboard": False,  # search whatever is copied; always asks the browser first
 }
@@ -39,6 +41,8 @@ PAGE_SETTINGS: dict[str, object] = {
     "taiwan": SETTINGS["taiwan"],
     "toneColoring": SETTINGS["tone_coloring"],
     "customDicts": SETTINGS["custom_dicts"],
+    "scriptBoth": SETTINGS["script_both"],
+    "regionBoth": SETTINGS["region_both"],
     "compact": SETTINGS["compact"],
     "autoClipboard": SETTINGS["auto_clipboard"],
 }

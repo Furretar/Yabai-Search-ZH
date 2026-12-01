@@ -437,8 +437,8 @@ body:has(.search-panel.pulled:not(.docked)) .menu-toggle-wrap {
    popped-out) bar and the docked pop-up both use the taller row. */
 .search-panel form {
     box-sizing: border-box;
-    min-height: 4.0625rem;
-    padding: .15rem .35rem;
+    min-height: 3.9rem;
+    padding: .1rem .35rem;
     transition: min-height 180ms ease;
 }
 
@@ -449,7 +449,7 @@ body:has(.search-panel.pulled:not(.docked)) .menu-toggle-wrap {
     /* Form controls do not inherit text colour by default. */
     color: inherit;
     font-size: 1.4rem;
-    padding: .45rem .6rem;
+    padding: .38rem .6rem;
     transition: font-size 180ms ease, padding 180ms ease, border-color .3s ease;
 }
 
@@ -472,12 +472,12 @@ body:has(.search-panel.pulled:not(.docked)) .menu-toggle-wrap {
 /* While the popped-out bar is stuck to the top edge, the row returns to the
    compact size. */
 .search-panel.pulled:not(.docked) form {
-    min-height: 2.85rem;
+    min-height: 2.7rem;
 }
 
 .search-panel.pulled:not(.docked) input {
     font-size: 1.45rem;
-    padding: .3rem .55rem;
+    padding: .24rem .55rem;
 }
 
 .search-panel.pulled:not(.docked) .lang-button,
@@ -789,17 +789,20 @@ body:has(.search-panel.pulled:not(.docked)) .menu-toggle-wrap {
 
 /* When the four controls do not fit on one line, use two per row and put
    Custom Dictionaries on a third row. The container is the options panel. */
-@container (max-width: 470px) {
+@container (max-width: 640px) {
     .option-rows {
-        grid-template-columns: 1fr 1fr;
+        /* Two per row (maintainer, 2026-12-01): tone + reading type, then region + script, then Custom
+           Dictionaries; every row centered. Wide screens keep all four on one line in the page's order. */
+        grid-template-columns: repeat(2, max-content);
         grid-template-rows: repeat(3, minmax(3.25rem, auto));
         grid-template-areas:
-            "script tone"
-            "phonetic region"
+            "tone phonetic"
+            "region script"
             "custom custom";
+        justify-content: center;
         align-items: center;
         justify-items: center;
-        gap: .5rem 1rem;
+        gap: .5rem 1.25rem;
     }
 
     .option-row:nth-child(1) {
@@ -822,6 +825,87 @@ body:has(.search-panel.pulled:not(.docked)) .menu-toggle-wrap {
         grid-column: 1 / -1;
         grid-row: 3;
         justify-self: center;
+    }
+
+    /* Each description stays on one line (maintainer, 2026-12-01) and counts toward its column's width, so the
+       two long ones (region and script, side by side on the second row) can never overlap. */
+    .option-row .option-description {
+        white-space: nowrap;
+    }
+
+    /* Smaller, so the one-line descriptions of two controls side by side fit a phone screen. */
+    .option-rows .option-description {
+        font-size: .72rem;
+    }
+
+
+
+    /* The buttons of one row line up exactly: same top and same height, so their middles match too. */
+    .option-rows {
+        align-items: start;
+    }
+
+    .option-rows .quick-pair,
+    .option-rows .quick-toggle {
+        box-sizing: border-box;
+        height: 2.25rem;
+    }
+}
+
+/* A phone: the two three-choice switches share the second row, so their squares are narrower and the
+   descriptions smaller. Both switches stay exactly the same width (script 2.1 + 3.6 + 2.1 = region 3 x 2.6rem). */
+@container (max-width: 400px) {
+    .option-rows {
+        column-gap: .6rem;
+        padding-left: .2rem;
+        padding-right: .2rem;
+    }
+
+    /* Only the one-character script squares; hàn / ㄏㄢˋ keep their width. */
+    .option-rows .quick-pair .quick-square:not(.quick-pinyin):not(.quick-zhuyin):not(.quick-both-script):not([data-region]) {
+        width: 2.1rem;
+        padding-left: .1rem;
+        padding-right: .1rem;
+        font-size: 1rem;
+    }
+
+    .option-rows .quick-pair .quick-square.quick-both-script {
+        width: 3.6rem;
+    }
+
+    .option-rows .quick-pair .quick-square[data-region] {
+        width: 2.6rem;
+    }
+
+    .option-rows .option-description {
+        font-size: .66rem;
+    }
+}
+
+/* About 320 px wide: one step narrower (script 1.8 + 3.2 + 1.8 = region 3 x 2.2667rem). */
+@container (max-width: 300px) {
+    .option-rows {
+        column-gap: .4rem;
+        padding-left: 0;
+        padding-right: 0;
+    }
+
+    .option-rows .quick-pair .quick-square:not(.quick-pinyin):not(.quick-zhuyin):not(.quick-both-script):not([data-region]) {
+        width: 1.8rem;
+        font-size: .95rem;
+    }
+
+    .option-rows .quick-pair .quick-square.quick-both-script {
+        width: 3.2rem;
+        font-size: .72rem;
+    }
+
+    .option-rows .quick-pair .quick-square[data-region] {
+        width: 2.2667rem;
+    }
+
+    .option-rows .option-description {
+        font-size: .58rem;
     }
 }
 
@@ -972,6 +1056,54 @@ body:has(.search-panel.pulled:not(.docked)) .menu-toggle-wrap {
 /* The moon emoji is a colour glyph, so darken it to black when active. */
 .quick-pair .quick-square[data-theme="dark"][aria-pressed="true"] {
     filter: grayscale(1) brightness(0.25);
+}
+
+/* Three choices (Simplified/Both/Traditional, Mainland/Both/Taiwan): the pressed square carries the gold itself,
+   because the sliding highlight only fits two equal squares. */
+.quick-pair.quick-triple::before {
+    display: none;
+}
+
+.quick-pair.quick-triple .quick-square[aria-pressed="true"] {
+    background: var(--accent);
+}
+
+/* The region switch is exactly as wide as the script switch (2.6 + 4.1 + 2.6 = 9.3rem; maintainer, 2026-12-01):
+   each of its three squares is widened by the same amount, 2.6 -> 3.1rem. */
+.quick-pair .quick-square[data-region] {
+    width: 3.1rem;
+}
+
+/* "汉 (漢)" needs a wider square than one character. */
+.quick-pair .quick-both-script {
+    width: 4.1rem;
+    padding-inline: .2rem;
+    font-size: .8rem;
+    white-space: nowrap;
+}
+
+/* Both regions: the Mainland flag at the top left over the Taiwan flag at the bottom right. */
+.flag-stack {
+    position: relative;
+    display: block;
+    width: 1.9rem;
+    height: 1.3rem;
+}
+
+.flag-stack .flag {
+    position: absolute;
+    font-size: .95rem;
+    line-height: 1;
+}
+
+.flag-stack .flag-cn {
+    top: -.12rem;
+    left: 0;
+}
+
+.flag-stack .flag-tw {
+    bottom: -.12rem;
+    right: 0;
 }
 
 /* The phonetic pair sits one weight lighter than the other controls. */
@@ -1221,19 +1353,27 @@ body:has(.search-panel.pulled:not(.docked)) .menu-toggle-wrap {
         max-width: 10rem;
     }
     /* A long headword would widen column 1 and push its definitions far to the
-       right. Stack them under the word instead, keeping the same left offset as
-       the normal second column (10rem headword column + 1rem gap). */
+       right. The word gets a full-width row of its own; under it the frequency and
+       chips keep the normal 10rem first column and the definitions start right
+       beside them in the second column (they used to start under the whole
+       headword block, leaving a tall empty gap). The head's children become grid
+       items (display: contents) so they can sit in different rows. */
     .entry.long-headword {
-        grid-template-columns: minmax(0, 1fr);
+        grid-template-columns: 10rem minmax(0, 1fr);
     }
     .entry.long-headword > .entry-head {
-        grid-column: 1;
+        display: contents;
+    }
+    .entry.long-headword > .entry-head > .hanzi {
+        grid-column: 1 / -1;
         grid-row: 1;
     }
-    .entry.long-headword > .entry-defs {
+    .entry.long-headword > .entry-head > :not(.hanzi) {
         grid-column: 1;
-        grid-row: 2;
-        margin-left: calc(10rem + 1rem);
+    }
+    .entry.long-headword > .entry-defs {
+        grid-column: 2;
+        grid-row: 2 / span 20;
     }
 }
 
@@ -1366,6 +1506,39 @@ body:has(.search-panel.pulled:not(.docked)) .menu-toggle-wrap {
    together. Keeping them out of each other's inline flow makes character
    selection copy only characters and stops touch selection from grabbing a
    reading between two characters. */
+/* A switch on Both: "素质 (素質)", each form with its own reading; the brackets are quieter than the words. */
+.variant-paren {
+    opacity: .55;
+}
+
+/* "(漢)" is one unit: the second form with its brackets wraps to the next line as a whole. */
+.variant-wrap {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    white-space: nowrap;
+}
+
+/* On a line of its own the "(" hangs in the margin, one character to the left of the form, so the traditional form
+   lines up under the simplified one (app.js alignWrappedVariants sets .wrapped). */
+.variant-wrap.wrapped > .variant-paren:first-child {
+    position: absolute;
+    right: 100%;
+}
+
+/* A bracket that hangs outside takes no room in the line, which could let the form squeeze onto the first line and
+   sit on top of the previous character. A form that did not fit with its bracket therefore always starts a line. */
+.variant-wrap.wrapped {
+    display: block;
+}
+
+/* The headword box clips what sticks out of it, so while a bracket hangs it gets that much padding on the left and
+   the same negative margin: the bracket is inside the box and the words stay where they were. */
+.hanzi.hangs-bracket {
+    padding-left: .6em;
+    margin-left: -.6em;
+}
+
 .furigana {
     display: inline-block;
     max-width: 100%;
@@ -2260,7 +2433,9 @@ html.theme-light .defs {
     right: -.25rem;
     z-index: 20;
     width: max-content;
-    max-width: min(18rem, calc(100vw - 1.5rem));
+    /* Border-box, so the 16 px left free (8 px each side, app.js placeInfoHelp) includes the padding. */
+    box-sizing: border-box;
+    max-width: min(18rem, calc(100vw - 16px));
     padding: .4rem .5rem;
     border: 1px solid var(--panel-border);
     border-radius: .3rem;
@@ -3607,6 +3782,12 @@ html.initial-search-pending .results-timing {
     color: var(--tone5);
 }
 
+/* ...but a character with no reading drawn as a picture (glyphs.js, IDS) is a character, not punctuation: it takes
+   the headword's own colour, like the real characters beside it (maintainer, 2026-12-01). */
+.furigana .plain:has(> img.ids-char) {
+    color: inherit;
+}
+
 /* Keep the character row tight, so the reading sits close above the characters
    and the underline close below them (instead of inheriting #parsed's
    line-height: 2, which pads the glyph on both sides). */
@@ -3667,17 +3848,40 @@ html.initial-search-pending .results-timing {
         display: inline-flex;
     }
 
+    /* Phones: the bar keeps its place in the page like on a desktop, but once
+       it is popped out and stuck to the top edge it runs edge to edge and
+       squared off, so it reads as part of the screen. */
+    .search-panel.pulled:not(.docked) {
+        left: 0;
+        width: 100%;
+        border-radius: 0;
+        border-left: none;
+        border-right: none;
+    }
+
+    /* Trim the row's vertical padding a little, so the bar hugs the text
+       instead of leaving a wide band above and below it. */
+    .search-panel form {
+        min-height: 3.7rem;
+    }
+
+    .search-panel .search-button {
+        height: 2.1em;
+    }
+
     .lang-select {
         margin-right: 0;
     }
 
     /* In the compact stuck-to-top panel, keep the Dictionaries dropdown out
-       of the way until the gear reveals it. */
+       of the way until the gear reveals it. `:not([hidden])` keeps the
+       section off when custom dictionaries are disabled (app.js sets the
+       attribute), since any display rule would otherwise beat [hidden]. */
     .search-panel.pulled:not(.docked) .options.dictionaries {
         display: none;
     }
 
-    .search-panel.pulled:not(.docked).show-dictionaries .options.dictionaries {
+    .search-panel.pulled:not(.docked).show-dictionaries .options.dictionaries:not([hidden]) {
         display: block;
     }
 
@@ -3824,3 +4028,41 @@ html.initial-search-pending .results-timing {
 .readme th {
     background: var(--panel-bg);
 }
+
+/* The "Wikipedia" / "ウィキペディア" label after a Wikipedia-title definition links the article (app.js
+   wikipediaTitleDefinition): yellow and underlined like the site's other links; the title itself stays plain. */
+.wikipedia-link {
+    color: var(--accent);
+    text-decoration: underline;
+}
+
+
+/* "Search Options" (and "Search Tips" beside it) and the three parts of the Dictionaries header ("Check Storage",
+   "Dictionaries", "Compact / Detailed") always use exactly the same text size and style (maintainer, 2026-12-01),
+   whatever a browser's own button styles are. */
+.options-toggle.search-options-toggle,
+.search-options-toggle .options-label,
+.search-options-header .search-tips-link,
+.dictionaries-header .dictionaries-toggle,
+.dictionaries-header .dict-storage-link,
+.dictionaries-header .dict-mode,
+.dictionaries-header .dict-mode-option,
+.dictionaries-header .dict-mode-separator {
+    font-family: inherit;
+    font-size: .85rem;
+    font-weight: 400;
+    line-height: 1.3;
+    letter-spacing: normal;
+}
+
+/* A character that is not in Unicode, drawn from its IDS description by glyphs.js: one em square on the text's
+   baseline (the bottom 12% sits below it, like a CJK glyph), so it has the same size and margins as the
+   characters around it. It is a real image: right-click to copy it, or drag it. */
+img.ids-char {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    vertical-align: -0.12em;
+    -webkit-user-drag: element;
+}
+

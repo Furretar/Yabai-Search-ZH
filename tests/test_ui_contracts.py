@@ -508,7 +508,8 @@ def test_cedict_reading_groups_label_the_spelling():
     assert "const label = spelling && spelling !== headword ? spelling : \"\";" in js
     assert "spellings: label ? [label] : []" in js
     assert "mergeSharedGroups(blocks, displayWord(entry))" in js
-    assert "spellings.append(toneColoredText(word, group.pinyin));" in js
+    # Coloured by the reading the group shows (its Taiwan reading with the Taiwan toggle on).
+    assert "spellings.append(toneColoredText(word, groupReading(group)));" in js
     assert "searchLink(word, toneColoredText(word, group.pinyin))" not in js
     # The form words are now links: clicking "Other forms"/"old variant" searches them.
     assert "searchLink(word, toneColoredText(word, form.pinyin))" in js
@@ -824,3 +825,38 @@ def test_wikipedia_only_entries_link_to_the_wikipedia_article():
     js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
     assert 'WIKIPEDIA_URL = "https://zh.wikipedia.org/wiki/"' in js
     assert "if (source.wikipedia)" in js and "wikipedia: source.wikipedia" in js
+
+
+def test_a_parsed_word_clicked_early_is_not_replaced_by_the_first_word():
+    """Long sentence: the sentence's own (slow) search must not open its first word over a word the user clicked.
+
+    Each branch of annotate() compares searchSeq with the number its own search took; a click or a typed query
+    starts another search and moves it on.
+    """
+    js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
+    body = js[js.index("async function annotate(text) {") : js.index("function setTitle(query) {")]
+    assert body.count("searchSeq === ") >= 4  # long text, no-space fallback (x2), space branch
+    assert "const ownSeq = searchSeq; // search() takes its number synchronously" in body
+    # No auto-search of the first word without the guard.
+    for line in body.splitlines():
+        if "await search(data.tokens[0].text)" in line:
+            assert "searchSeq ===" in line or line.strip() == "await search(data.tokens[0].text);"
+
+
+def test_bottom_separator_is_inert_while_nothing_is_displayed():
+    """The footer line glows only once a result is painted, and clearing the results switches it off again."""
+    js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
+    clear = js[js.index("function clearResults() {") : js.index("// Show the pinyin hint")]
+    assert "updateFooterSeparator(-1)" in clear
+    update = js[js.index("function updateFooterSeparator(tier) {") : js.index("// Build the results list")]
+    assert 'footerSeparator.dataset.ready = "1"' in update and "delete footerSeparator.dataset.ready" in update
+    css = (ROOT / "yabai_search/static/style.css").read_text(encoding="utf-8")
+    assert ".footer-separator:not([data-ready]):hover::before" in css
+
+
+def test_copy_button_copies_the_definition_as_written_when_a_label_was_moved():
+    """"(figurative) to create" is shown as "to create" plus a small "figurative" note; copying gives the original."""
+    js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
+    assert 'const copied = item.note && item.original ? String(item.original).trim() : text;' in js
+    # The button receives the copied text, not the shortened display text.
+    assert "                        copied,\n                        shown\n" in js

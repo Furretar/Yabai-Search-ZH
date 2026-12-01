@@ -56,7 +56,7 @@
             need = on || url || has === "true";
         } catch (e) { need = true; }
         if (need) {
-            document.write('<script src="' + window.__customDictsSrc + '" defer><\\/script>');
+            document.write('<script src="' + window.__customDictsSrc + '" defer><\/script>');
         }
     })();
     </script>
@@ -219,14 +219,17 @@
                         <!-- The four quick controls, side by side with a description underneath. -->
                         <div class="option-rows">
                             <div class="option-row">
-                                <div class="quick-pair quick-script" role="group" aria-label="Script">
+                                <div class="quick-pair quick-triple quick-script" role="group" aria-label="Script">
                                     <button type="button" class="quick-square" data-script="simplified"
                                         title="Simplified" aria-label="Simplified" aria-pressed="true">汉</button>
+                                    <button type="button" class="quick-square quick-both-script" data-script="both"
+                                        title="Both" aria-label="Both" aria-pressed="false">汉 (漢)</button>
                                     <button type="button" class="quick-square" data-script="traditional"
                                         title="Traditional" aria-label="Traditional" aria-pressed="false">漢</button>
                                 </div>
                                 <span class="option-description" id="script-description"><span
                                         data-script="simplified">Simplified</span>/<span
+                                        data-script="both">Both</span>/<span
                                         data-script="traditional">Traditional</span></span>
                             </div>
                             <div class="option-row">
@@ -248,15 +251,20 @@
                                         data-phonetic="zhuyin">Zhuyin</span></span>
                             </div>
                             <div class="option-row">
-                                <div class="quick-pair" role="group" aria-label="Region">
+                                <div class="quick-pair quick-triple" role="group" aria-label="Region">
                                     <button type="button" class="quick-square" data-region="china" title="China"
                                         aria-label="China" aria-pressed="true">🇨🇳</button>
+                                    <button type="button" class="quick-square quick-flags" data-region="both" title="Both"
+                                        aria-label="Both" aria-pressed="false"><span class="flag-stack"
+                                            aria-hidden="true"><span class="flag flag-tw">🇹🇼</span><span
+                                                class="flag flag-cn">🇨🇳</span></span></button>
                                     <button type="button" class="quick-square" data-region="taiwan" title="Taiwan"
                                         aria-label="Taiwan" aria-pressed="false">🇹🇼</button>
                                 </div>
                                 <span class="option-description" id="dialect-description"><span class="desc-line"><span
                                             data-region="china">Mainland</span>/<span
-                                            data-region="taiwan">Taiwan</span></span><span
+                                            data-region="both">Both</span>/<span
+                                            data-region="taiwan">Taiwanese</span></span><span
                                         class="desc-line">Readings</span></span>
                             </div>
                             <!-- Same dark-chip design as the tone control above. -->
@@ -354,12 +362,15 @@
                 // Script: the saved choice, else the default.
                 var scriptPref = get("yabai-search-script");
                 var traditional = (scriptPref === "traditional" || scriptPref === "simplified" ? scriptPref : S.script) === "traditional";
+                var scriptBoth = savedBool("yabai-search-script-both", !!S.scriptBoth);
+                var scriptChoice = scriptBoth ? "both" : traditional ? "traditional" : "simplified";
+                traditional = traditional && !scriptBoth;
                 document.querySelectorAll(".quick-script .quick-square").forEach(function (btn) {
-                    set(btn, "aria-pressed", (btn.getAttribute("data-script") === "traditional") === traditional);
+                    set(btn, "aria-pressed", btn.getAttribute("data-script") === scriptChoice);
                 });
                 var scriptDesc = document.getElementById("script-description");
                 if (scriptDesc) scriptDesc.querySelectorAll("[data-script]").forEach(function (word) {
-                    word.classList.toggle("active", (word.getAttribute("data-script") === "traditional") === traditional);
+                    word.classList.toggle("active", word.getAttribute("data-script") === scriptChoice);
                 });
 
                 // Tone coloring: on unless explicitly "false".
@@ -394,11 +405,14 @@
                 var taiwan = savedBool("yabai-search-taiwan", !!S.taiwan);
                 var chinaBtn = document.querySelector('[data-region="china"]');
                 var taiwanBtn = document.querySelector('[data-region="taiwan"]');
-                set(chinaBtn, "aria-pressed", !taiwan);
-                set(taiwanBtn, "aria-pressed", taiwan);
+                var regionBoth = savedBool("yabai-search-region-both", !!S.regionBoth);
+                var regionChoice = regionBoth ? "both" : taiwan ? "taiwan" : "china";
+                set(chinaBtn, "aria-pressed", regionChoice === "china");
+                set(document.querySelector('[data-region="both"]'), "aria-pressed", regionChoice === "both");
+                set(taiwanBtn, "aria-pressed", regionChoice === "taiwan");
                 var dialDesc = document.getElementById("dialect-description");
                 if (dialDesc) dialDesc.querySelectorAll("[data-region]").forEach(function (word) {
-                    word.classList.toggle("active", word.getAttribute("data-region") === (taiwan ? "taiwan" : "china"));
+                    word.classList.toggle("active", word.getAttribute("data-region") === regionChoice);
                 });
 
                 // Custom dictionaries button.

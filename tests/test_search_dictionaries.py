@@ -279,7 +279,7 @@ def test_source_chips_are_unique_and_in_registry_order(search, find_result):
     anchors = _anchors(entry)
     assert len(anchors) == len(set(anchors))
     expected = [
-        "cedict", "moe", "moe_revised", "wiktionary", "zhwiktionary", "jpwiktionary", "baidu", "unihan",
+        "cedict", "moe", "moe_revised", "wiktionary", "zhwiktionary", "jpwiktionary", "baidu", "unihan", "ja_ai",
     ]
     assert anchors == [anchor for anchor in expected if anchor in anchors]
 
