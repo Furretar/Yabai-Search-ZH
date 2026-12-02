@@ -15,6 +15,7 @@ Flow (OAuth 2.0 authorization code, https://developers.google.com/identity/proto
 Configuration (per host, deploy/env.local; never in a committed file):
     YABAI_GOOGLE_CLIENT_ID            the OAuth client's ID (not secret)
     YABAI_GOOGLE_CLIENT_SECRET_FILE   a file holding its secret (default /var/lib/secrets/yabai-google-client-secret)
+    YABAI_PUBLIC_ORIGIN               the address visitors use (https://yabaisearch.org) when a proxy changes the host
 Without both, the sign-in button is not shown.
 
 The refresh token in the cookie is signed, not encrypted. It is only usable together with the client secret, which
@@ -87,6 +88,12 @@ def page_info(request) -> dict | None:
 
 
 def _redirect_uri(request) -> str:
+    # Behind the Cloudflare Worker the request arrives on the host's tunnel name (laptop.yabaisearch.org), not
+    # the address the visitor used: YABAI_PUBLIC_ORIGIN (deploy/env.local) names the public one. It must be one
+    # of the redirect URIs registered with the OAuth client.
+    origin = os.environ.get("YABAI_PUBLIC_ORIGIN", "").strip().rstrip("/")
+    if origin:
+        return origin + "/auth/google/callback"
     return request.build_absolute_uri("/auth/google/callback")
 
 

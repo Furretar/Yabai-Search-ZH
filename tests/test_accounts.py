@@ -263,3 +263,11 @@ def test_word_list_apkg_is_an_anki_package_with_one_note_per_word(web):
     assert sorted(note[0] for note in notes) == ["中国", "学习"] and any(n[3].startswith("<b>CC") for n in notes)
     assert "HSK 1" in {deck["name"] for deck in decks.values()}
     assert web.post("/api/wordlist/apkg", "nope", content_type="application/json").status_code == 400
+
+
+def test_redirect_uri_uses_the_public_origin_behind_the_worker(web, google, monkeypatch):
+    from urllib.parse import parse_qs, urlparse
+
+    monkeypatch.setenv("YABAI_PUBLIC_ORIGIN", "https://yabaisearch.org/")
+    query = parse_qs(urlparse(web.get("/auth/google/start", HTTP_HOST="laptop.yabaisearch.org")["Location"]).query)
+    assert query["redirect_uri"] == ["https://yabaisearch.org/auth/google/callback"]
