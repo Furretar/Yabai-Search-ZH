@@ -127,7 +127,7 @@ def login_page(request):
 @require_safe
 def start(request):
     if not configured():
-        return HttpResponse("Sign in with Google is not set up on this server.", status=503)
+        return _not_here()
     # Signing in also connects Google Drive (the word lists and settings are kept there); there is no separate
     # "Connect Google Drive" step any more. ?drive=0 signs in without it.
     drive = request.GET.get("drive", "1") != "0"
@@ -175,8 +175,16 @@ def _id_token_claims(token: str) -> dict:
     return claims
 
 
+def _not_here():
+    """A host without the OAuth client answers 503, which the Worker treats as "this host failed": it then uses
+    the answer of a host that can sign people in instead of this one's (it sends a slow GET to a second host)."""
+    return HttpResponse("Sign in with Google is not set up on this server.", status=503)
+
+
 @require_safe
 def callback(request):
+    if not configured():
+        return _not_here()
     try:
         saved = signing.loads(request.COOKIES.get(STATE_COOKIE, ""), salt=SALT, max_age=600)
     except signing.BadSignature:
@@ -221,6 +229,8 @@ def callback(request):
 @require_safe
 def token(request):
     """A fresh Drive access token for the signed-in user, or 401 when Drive is not connected."""
+    if not configured():
+        return _not_here()
     user = signed_in(request)
     if not user or not user.get("refresh"):
         return JsonResponse({"drive": False}, status=401)

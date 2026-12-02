@@ -113,18 +113,37 @@ async function driveFetch(url, options = {}) {
 
 let driveFileId = null;
 
+// The newest copy of the file. Two writes that raced each other once made two copies: the older ones are
+// removed (they are this site's own data, invisible in Drive).
 async function findDriveFile() {
     if (driveFileId) return driveFileId;
     const query = encodeURIComponent(`name='${DRIVE_FILE_NAME}'`);
     const response = await driveFetch(
-        `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&fields=files(id)&pageSize=1`,
+        `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&orderBy=modifiedTime desc&fields=files(id)&pageSize=10`,
     );
-    const data = await response.json();
-    driveFileId = data.files && data.files[0] ? data.files[0].id : null;
+    const files = (await response.json()).files || [];
+    driveFileId = files[0] ? files[0].id : null;
+    for (const extra of files.slice(1)) {
+        driveFetch(`https://www.googleapis.com/drive/v3/files/${extra.id}`, { method: "DELETE" }).catch(() => {});
+    }
     return driveFileId;
 }
 
-async function uploadToDrive() {
+// Drive work runs one step at a time (the load-time sync, then each save), so two of them never both find
+// no file and both create one.
+let driveQueue = Promise.resolve();
+
+function driveStep(work) {
+    const step = driveQueue.then(work, work);
+    driveQueue = step.catch(() => {});
+    return step;
+}
+
+function uploadToDrive() {
+    return driveStep(uploadNow);
+}
+
+async function uploadNow() {
     const body = JSON.stringify(localSnapshot());
     const id = await findDriveFile();
     if (id) {
@@ -177,7 +196,11 @@ Storage.prototype.removeItem = function (key) {
 };
 
 // On load: take Drive's copy when it is newer, otherwise send this browser's.
-async function syncWithDrive() {
+function syncWithDrive() {
+    return driveStep(syncNow);
+}
+
+async function syncNow() {
     const id = await findDriveFile();
     const local = localSnapshot();
     let remote = null;
@@ -189,7 +212,8 @@ async function syncWithDrive() {
         }
     }
     if (!remote || !(Number(remote.updatedAt) > local.updatedAt)) {
-        if (!remote || local.updatedAt > Number(remote.updatedAt)) await uploadToDrive();
+        // Already inside a queued step: upload directly, not through the queue (it would wait for itself).
+        if (!remote || local.updatedAt > Number(remote.updatedAt)) await uploadNow();
         return;
     }
     let settingChanged = false;

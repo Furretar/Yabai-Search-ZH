@@ -271,3 +271,9 @@ def test_redirect_uri_uses_the_public_origin_behind_the_worker(web, google, monk
     monkeypatch.setenv("YABAI_PUBLIC_ORIGIN", "https://yabaisearch.org/")
     query = parse_qs(urlparse(web.get("/auth/google/start", HTTP_HOST="laptop.yabaisearch.org")["Location"]).query)
     assert query["redirect_uri"] == ["https://yabaisearch.org/auth/google/callback"]
+
+
+def test_a_host_without_the_oauth_client_answers_503_so_the_worker_uses_another(web, monkeypatch):
+    monkeypatch.delenv("YABAI_GOOGLE_CLIENT_ID", raising=False)
+    for path in ("/auth/google/start", "/auth/google/callback?state=x&code=y", "/api/google/token"):
+        assert web.get(path).status_code == 503
