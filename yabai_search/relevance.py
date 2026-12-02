@@ -5,23 +5,24 @@ those rows matches an English query. It never touches a database and has no
 dependencies outside the standard library, so the same code can be tested with
 fake entries and used from the search path without a rebuild.
 
-Tier 0 is special: it is a headword match where the query appears as Latin text
-inside the headword (``word姐`` for ``word``). The remaining tiers describe the
-row's glosses:
+A headword match is special: the query appears as Latin text inside a Chinese headword (``word姐`` or
+``大house`` for ``word``/``house``). It keeps its own tier number (1) but sorts after every definition
+match and before the reference matches (2026-12-02: a slang word such as 大house had pushed the real
+translations down). In sort order (README "English / Definition Searches"):
 
-0. headword contains the query as Latin text
-1. a gloss alternative equals the query after normalization
-2. a whole-word match outside parentheses
-3. a whole-word match only inside parentheses
-4. a substring match
-5. a match only in a reference sense (``variant of ...``)
+1. a gloss alternative equals the query after normalization (tier 2)
+2. a whole-word match outside parentheses (tier 3)
+3. a whole-word match only inside parentheses (tier 4)
+4. a substring match (tier 5)
+5. the headword contains the query as Latin text (tier 1)
+6. a match only in a reference sense, ``variant of ...`` (tier 6)
 """
 
 from __future__ import annotations
 
 import re
 
-RELEVANCE_VERSION = 2
+RELEVANCE_VERSION = 3
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -47,6 +48,15 @@ _LATIN_RE = re.compile(r"[a-z]")
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _OPEN = "([（【"
 _CLOSE = ")]）】"
+
+
+# The tier of a Latin-headword match, and where it sorts: after the substring tier (5), before references (6).
+HEADWORD_TIER = 1
+
+
+def tier_order(tier: int) -> float:
+    """The sort position of a tier (a headword match sorts between tiers 5 and 6)."""
+    return 5.5 if tier == HEADWORD_TIER else tier
 
 
 @dataclass(frozen=True, order=True)
@@ -252,24 +262,31 @@ def headword_features(headword: str, query: str) -> Features | None:
         + r"(?![a-z0-9])"
     )
     if re.search(pattern, headword.lower()):
-        return Features(1, 0, 0)
+        return Features(HEADWORD_TIER, 0, 0)
     return None
 
 
 def match_entry(entry: dict, query: str) -> Features | None:
-    """Best features for an entry: headword tier first, then its glosses."""
+    """Best features for an entry: its glosses or its Latin headword, whichever sorts first.
+
+    大house is found for "house" by its definition ("single family house", tier 3) before its headword
+    (which sorts after tier 5).
+    """
+    gloss = match_features(entry.get("english") or "", query)
     for headword in (entry.get("simplified"), entry.get("traditional")):
         features = headword_features(headword or "", query)
         if features is not None:
+            if gloss is not None and tier_order(gloss.tier) < tier_order(features.tier):
+                return gloss
             return features
-    return match_features(entry.get("english") or "", query)
+    return gloss
 
 
 def relevance_key(features: Features, entry: dict) -> tuple:
     """Deterministic sort key for matched English-definition rows."""
     freq = entry.get("freq")
     return (
-        features.tier,
+        tier_order(features.tier),
         features.sense_bucket,
         features.length_bucket,
         freq is None,
@@ -331,7 +348,7 @@ def rank_entries(entries: list[dict], query: str, boost_exact: bool | None = Non
             else 1
         )
         return (
-            features.tier,
+            tier_order(features.tier),
             features.sense_bucket,
             features.length_bucket,
             whole,

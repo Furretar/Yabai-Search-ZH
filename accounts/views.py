@@ -21,7 +21,8 @@ from yabai_site.middleware import client_ip
 from .models import UserSettings
 from .throttle import login_throttle
 
-MAX_SETTINGS_BYTES = 200_000
+# Settings plus word lists (about 60 bytes a word).
+MAX_SETTINGS_BYTES = 2_000_000
 
 
 class ThrottledLoginView(LoginView):

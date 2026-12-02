@@ -311,3 +311,47 @@ def test_the_prebuilt_result_cache_ranks_the_queries_by_how_searched_they_are():
     # A rare character is further back than the common ones.
     rare = max(ranked.values())
     assert rare > 200
+
+
+def test_a_long_list_is_shortened_on_disk_without_changing_its_pages(tmp_path, monkeypatch):
+    """Only the first groups of a long list go to disk; their pages are the same, a deeper page is computed."""
+    from yabai_search import expensive_search_cache as result_cache, services
+
+    monkeypatch.setattr(result_cache, "MAX_BYTES", 64 * 1024 * 1024)
+    monkeypatch.setattr(result_cache, "MIN_SECONDS", 0.0)
+    monkeypatch.setattr(services, "_STORED_GROUPS", 4)
+    result_cache.reset_for_tests(local=tmp_path / "local.sqlite", shipped=tmp_path / "shipped.sqlite")
+    # A later spelling of an early word (瞭 after 了) belongs to that word's group.
+    rows = [{"simplified": s, "traditional": t} for s, t in
+            [("了", "了"), ("一", "一"), ("人", "人"), ("了", "瞭"), ("大", "大"), ("中", "中"), ("一", "壹")]]
+    value = (rows, [{"simplified": "x"}], True, False, {"raw": 7}, {})
+    calls = []
+
+    def compute():
+        calls.append(1)
+        return value
+
+    try:
+        with services._rank_cache_lock:
+            services._rank_cache.clear()
+        key = ("long", False, ("cedict",), 25, "v")
+        services._rank_cache_get_or_compute(key, compute, need=2)
+        with services._rank_cache_lock:
+            services._rank_cache.clear()
+        stored, status = services._rank_cache_get_or_compute(key, compute, need=2)
+        assert status == "disk" and len(calls) == 1
+        assert stored[4]["_stored"] == {"groups": 5, "fuzzy": 1, "upto": 4}
+        # Every page inside the stored groups is the full list's page.
+        for offset in range(0, 4):
+            assert services._page_groups_copy(stored[0], offset, 4 - offset)[0] == \
+                services._page_groups_copy(rows, offset, 4 - offset)[0]
+        # A page past them is computed from the full list again.
+        full, _status = services._rank_cache_get_or_compute(key, compute, need=6)
+        assert full == value and len(calls) == 2
+    finally:
+        with services._rank_cache_lock:
+            services._rank_cache.clear()
+        result_cache.reset_for_tests(
+            local=result_cache.ROOT / "deploy" / "run" / "result_cache.sqlite",
+            shipped=result_cache.ROOT / "data" / "generated-indexes-optimizations" / "result_cache.sqlite",
+        )

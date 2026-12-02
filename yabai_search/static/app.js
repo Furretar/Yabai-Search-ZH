@@ -48,6 +48,293 @@ const quickSquares = [...document.querySelectorAll(".quick-script .quick-square"
 const themeSquares = [...document.querySelectorAll("[data-theme]")];
 const menuToggle = document.querySelector(".menu-toggle");
 const menuDropdown = document.querySelector(".menu-dropdown");
+
+// --- Google Drive sync ------------------------------------------------------------
+// Every setting lives in local storage under a "yabai-" key and the word lists under WORD_LISTS_KEY, always,
+// signed in or not. With Google Drive connected (window.__google.drive; Sign in with Google, then "Connect
+// Google Drive"), the same data is also kept in one file in the user's Drive app-data folder (hidden, only this
+// site can read it): {updatedAt, settings: {key: value}, wordLists}. The server keeps none of it; it only hands
+// the page a short-lived Drive access token (/api/google/token, dictionary/google_auth.py).
+// Whichever copy changed last wins: a newer Drive copy is written to local storage on load (and the page reloads
+// once if a setting changed), a newer local copy is uploaded. Changes are uploaded 1.5 s after the last one.
+const GOOGLE = window.__google || null;
+const WORD_LISTS_KEY = "yabai-word-lists";
+const SYNC_UPDATED_KEY = "yabai-sync-updated";
+const DRIVE_FILE_NAME = "yabai-search.json";
+// What belongs to this device only: scroll position, sticky-panel state, the local custom-dictionary index.
+const DEVICE_ONLY_KEYS = new Set([
+    "yabai-search-scroll",
+    "yabai-search-pulled",
+    "yabai-search-custom-index-build",
+    "yabai-search-custom-dicts-has",
+    "yabai-search-sqlite-search",
+    SYNC_UPDATED_KEY,
+]);
+const rawSetItem = Storage.prototype.setItem;
+const rawRemoveItem = Storage.prototype.removeItem;
+
+function isSyncedKey(key) {
+    return typeof key === "string" && key.startsWith("yabai-") && !DEVICE_ONLY_KEYS.has(key);
+}
+
+function localSnapshot() {
+    const settings = {};
+    for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (isSyncedKey(key) && key !== WORD_LISTS_KEY) settings[key] = localStorage.getItem(key);
+    }
+    return {
+        updatedAt: Number(localStorage.getItem(SYNC_UPDATED_KEY)) || 0,
+        settings,
+        wordLists: loadWordLists(),
+    };
+}
+
+let driveToken = null;
+
+async function driveAccessToken() {
+    if (driveToken && driveToken.expiresAt * 1000 > Date.now() + 60000) return driveToken.value;
+    const response = await fetch("/api/google/token", { credentials: "same-origin", cache: "no-store" });
+    if (!response.ok) throw new Error(`token ${response.status}`);
+    const data = await response.json();
+    driveToken = { value: data.access_token, expiresAt: data.expires_at };
+    return driveToken.value;
+}
+
+async function driveFetch(url, options = {}) {
+    const token = await driveAccessToken();
+    const response = await fetch(url, {
+        ...options,
+        headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) throw new Error(`drive ${response.status}`);
+    return response;
+}
+
+let driveFileId = null;
+
+async function findDriveFile() {
+    if (driveFileId) return driveFileId;
+    const query = encodeURIComponent(`name='${DRIVE_FILE_NAME}'`);
+    const response = await driveFetch(
+        `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${query}&fields=files(id)&pageSize=1`,
+    );
+    const data = await response.json();
+    driveFileId = data.files && data.files[0] ? data.files[0].id : null;
+    return driveFileId;
+}
+
+async function uploadToDrive() {
+    const body = JSON.stringify(localSnapshot());
+    const id = await findDriveFile();
+    if (id) {
+        await driveFetch(`https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body,
+        });
+        return;
+    }
+    const boundary = `yabai${Date.now()}`;
+    const metadata = JSON.stringify({ name: DRIVE_FILE_NAME, parents: ["appDataFolder"] });
+    const multipart =
+        `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+        `--${boundary}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${boundary}--`;
+    const response = await driveFetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+        method: "POST",
+        headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
+        body: multipart,
+    });
+    driveFileId = (await response.json()).id;
+}
+
+let driveSaveTimer = null;
+
+function scheduleDriveSave() {
+    if (!GOOGLE || !GOOGLE.drive) return;
+    clearTimeout(driveSaveTimer);
+    driveSaveTimer = setTimeout(() => {
+        driveSaveTimer = null;
+        uploadToDrive().catch((error) => console.warn("Google Drive save failed:", error));
+    }, 1500);
+}
+
+// Every script saves its settings with localStorage.setItem/removeItem, so watching those two catches them all:
+// the change is stamped (so the newest copy wins) and sent to Drive when it is connected.
+Storage.prototype.setItem = function (key, value) {
+    rawSetItem.call(this, key, value);
+    if (this === window.localStorage && isSyncedKey(key)) {
+        rawSetItem.call(this, SYNC_UPDATED_KEY, String(Date.now()));
+        scheduleDriveSave();
+    }
+};
+Storage.prototype.removeItem = function (key) {
+    rawRemoveItem.call(this, key);
+    if (this === window.localStorage && isSyncedKey(key)) {
+        rawSetItem.call(this, SYNC_UPDATED_KEY, String(Date.now()));
+        scheduleDriveSave();
+    }
+};
+
+// On load: take Drive's copy when it is newer, otherwise send this browser's.
+async function syncWithDrive() {
+    const id = await findDriveFile();
+    const local = localSnapshot();
+    let remote = null;
+    if (id) {
+        try {
+            remote = await (await driveFetch(`https://www.googleapis.com/drive/v3/files/${id}?alt=media`)).json();
+        } catch (error) {
+            remote = null;
+        }
+    }
+    if (!remote || !(Number(remote.updatedAt) > local.updatedAt)) {
+        if (!remote || local.updatedAt > Number(remote.updatedAt)) await uploadToDrive();
+        return;
+    }
+    let settingChanged = false;
+    for (const [key, value] of Object.entries(remote.settings || {})) {
+        if (!isSyncedKey(key) || key === WORD_LISTS_KEY || typeof value !== "string") continue;
+        if (localStorage.getItem(key) !== value) {
+            rawSetItem.call(localStorage, key, value);
+            settingChanged = true;
+        }
+    }
+    rawSetItem.call(localStorage, WORD_LISTS_KEY, JSON.stringify(Array.isArray(remote.wordLists) ? remote.wordLists : []));
+    rawSetItem.call(localStorage, SYNC_UPDATED_KEY, String(Number(remote.updatedAt)));
+    document.dispatchEvent(new CustomEvent("yabai:word-lists"));
+    // The settings were read when the page started: start again with Drive's, once per tab.
+    if (settingChanged && !sessionStorage.getItem("yabai-drive-reloaded")) {
+        sessionStorage.setItem("yabai-drive-reloaded", "1");
+        location.reload();
+        return;
+    }
+    sessionStorage.removeItem("yabai-drive-reloaded");
+}
+
+if (GOOGLE && GOOGLE.drive) {
+    syncWithDrive().catch((error) => console.warn("Google Drive sync failed:", error));
+    // A change made just before leaving the page is still sent (the token is usually still valid).
+    window.addEventListener("pagehide", () => {
+        if (driveSaveTimer) {
+            clearTimeout(driveSaveTimer);
+            uploadToDrive().catch(() => {});
+        }
+    });
+}
+
+// "Log in" comes back to the page it was clicked on.
+function googleUrl(path, extra = "") {
+    return `${path}?next=${encodeURIComponent(location.pathname + location.search)}${extra}`;
+}
+document.addEventListener("click", (event) => {
+    const login = event.target.closest?.('a[href^="/accounts/login/"]');
+    if (login) login.href = googleUrl("/accounts/login/");
+});
+
+// --- Retired: account sync (password accounts, 2026-12-02) --------------------------
+// Signed in to a password account, the settings and word lists were kept in the account's database row
+// (PUT /api/account/settings). Kept for turning back on with the accounts (accounts/urls.py); it needs the
+// inline script in index.html and the account_data in dictionary/views.py (both commented there too).
+/*
+const ACCOUNT = window.__account || null;
+
+function accountSnapshot() {
+    const settings = {};
+    for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (isSyncedKey(key) && key !== WORD_LISTS_KEY) settings[key] = localStorage.getItem(key);
+    }
+    return { settings, wordLists: loadWordLists() };
+}
+
+function csrfToken() {
+    const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : "";
+}
+
+let accountSaveTimer = null;
+
+function saveAccountNow() {
+    accountSaveTimer = null;
+    fetch("/api/account/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken() },
+        body: JSON.stringify(accountSnapshot()),
+        credentials: "same-origin",
+        keepalive: true,
+    }).catch(() => {});
+}
+
+function scheduleAccountSave() {
+    if (!ACCOUNT) return;
+    clearTimeout(accountSaveTimer);
+    accountSaveTimer = setTimeout(saveAccountNow, 1500);
+}
+// Call scheduleAccountSave() from the Storage.prototype.setItem/removeItem wrappers above, flush it on
+// "pagehide", and call it once at start when ACCOUNT.dirty is set.
+*/
+
+// --- Word lists ----------------------------------------------------------------
+// [{id, name, words: [{simplified, traditional, pinyin}]}], in local storage (and the account, above).
+function loadWordLists() {
+    try {
+        const lists = JSON.parse(localStorage.getItem(WORD_LISTS_KEY));
+        return Array.isArray(lists) ? lists.filter((list) => list && list.id) : [];
+    } catch (error) {
+        return [];
+    }
+}
+
+function saveWordLists(lists) {
+    try {
+        localStorage.setItem(WORD_LISTS_KEY, JSON.stringify(lists));
+    } catch (error) {
+        // Storage full or unavailable: the change lives only on this page.
+    }
+    document.dispatchEvent(new CustomEvent("yabai:word-lists"));
+}
+
+function wordKey(word) {
+    return `${word.simplified || ""}\u0000${word.traditional || ""}`;
+}
+
+function createWordList(name) {
+    const lists = loadWordLists();
+    const list = {
+        id: `list-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        name,
+        words: [],
+    };
+    lists.push(list);
+    saveWordLists(lists);
+    return list;
+}
+
+function renameWordList(id, name) {
+    const lists = loadWordLists();
+    const list = lists.find((item) => item.id === id);
+    if (!list || list.name === name) return;
+    list.name = name;
+    saveWordLists(lists);
+}
+
+function deleteWordList(id) {
+    saveWordLists(loadWordLists().filter((item) => item.id !== id));
+}
+
+function setWordInList(id, word, present) {
+    const lists = loadWordLists();
+    const list = lists.find((item) => item.id === id);
+    if (!list) return;
+    list.words = Array.isArray(list.words) ? list.words : [];
+    const key = wordKey(word);
+    const at = list.words.findIndex((item) => wordKey(item) === key);
+    if (present && at < 0) list.words.push(word);
+    else if (!present && at >= 0) list.words.splice(at, 1);
+    else return;
+    saveWordLists(lists);
+}
 const quickTone = document.getElementById("quick-tone");
 const quickPinyin = document.querySelector(".quick-pinyin");
 const quickZhuyin = document.querySelector(".quick-zhuyin");
@@ -277,6 +564,8 @@ let settingsFromUrl = false;
 // /word/<word> renders the normal search page but asks the API for the exact
 // entries of that word instead of a prefix/contains search.
 let exactMode = window.__exactSearch === true;
+// The word list shown at /?list=<id> ({id, name}), or null for a normal search.
+let listView = null;
 
 // The most recent results, kept so the toggles can re-render without re-fetching.
 let currentEntries = [];
@@ -2694,6 +2983,36 @@ function playEntryAudio(button) {
 }
 
 // Build one result row for an entry.
+// A headword wider than the 10rem headword column (characters and reading together, as drawn) gets the
+// "long-headword" layout: the word on its own line, the definitions under it. Measured, not counted: 大house
+// (7 characters) fits, while a four-character word with a long zhuyin reading may not. One pass for all
+// new rows: every width is read first, then every class is set, so the page lays out once.
+function fitLongHeadwords(rows) {
+    const limit = parseFloat(getComputedStyle(document.documentElement).fontSize) * 10 + 0.5;
+    for (const row of rows) row.classList.remove("long-headword");
+    const wide = rows.map((row) => {
+        const hanzi = row.querySelector(":scope > .entry-head > .hanzi");
+        return Boolean(hanzi) && hanzi.getBoundingClientRect().width > limit;
+    });
+    rows.forEach((row, i) => row.classList.toggle("long-headword", wide[i]));
+}
+
+// Rows are added to the results in several places (a search, a later page, the fuzzy section, a word
+// list); the observer runs before the next paint, so a row never shows in the wrong layout.
+if (typeof results !== "undefined" && results) {
+    new MutationObserver((mutations) => {
+        const rows = [];
+        for (const mutation of mutations) {
+            for (const node of mutation.addedNodes) {
+                if (node.nodeType === 1 && node.classList.contains("entry")) rows.push(node);
+            }
+        }
+        if (rows.length) fitLongHeadwords(rows);
+    }).observe(results, { childList: true });
+    // A web font that arrives late changes the widths.
+    document.fonts?.ready.then(() => fitLongHeadwords([...results.querySelectorAll(":scope > .entry")]));
+}
+
 function entryRow(entry) {
     const row = document.createElement("div");
     row.className = "entry";
@@ -2785,18 +3104,13 @@ function fillEntryRow(row, entry) {
     // layout, so mask them before furigana() splits the headword per char.
     // renderGlyphs() at the end swaps the placeholders back to pictures.
     const primaryMasked = maskGlyphs(primary);
-    // A 5+ character headword no longer fits the steady 10rem headword column;
-    // stack its definitions underneath instead of pushing them to the right.
-    const longHeadword = [...primaryMasked].length >= 5;
-    row.classList.toggle("long-headword", longHeadword);
+    // Whether the headword is too wide for the steady 10rem headword column (its definitions then go
+    // underneath) is measured once the row is on the page: fitLongHeadwords, below.
     const reading = state.taiwan && entry.pinyin_taiwan ? entry.pinyin_taiwan : entry.pinyin;
     // More than one (form, reading) pair when a switch is on Both (see headVariants).
     const variants = headVariants(entry);
     // The copy buttons take both too: altForm is the second pair, with the first one attached.
     const altForm = variants.length > 1 ? { ...variants[1], first: variants[0] } : null;
-    if (altForm) {
-        row.classList.toggle("long-headword", variants.reduce((sum, v) => sum + [...v.form].length, 0) >= 5);
-    }
 
     // The headword, frequency and source chips form one block, so the frequency
     // stays directly under the headword even when the definitions are long.
@@ -3156,9 +3470,15 @@ function fillEntryRow(row, entry) {
         defsBox.append(note);
     }
 
+    let actions = null;
     if (definitions.length || (entry.sources && entry.sources.length)) {
-        const actions = document.createElement("div");
+        actions = document.createElement("div");
         actions.className = "entry-actions";
+        // "Options" at the left, under the headword: hovering or tapping it shows its menu.
+        actions.append(entryOptions(entry));
+        const links = document.createElement("div");
+        links.className = "entry-links";
+        actions.append(links);
         // The details page is already open, so it does not link to itself.
         if (!exactMode) {
             // Open the word in the same tab, using the normal search page so all
@@ -3169,22 +3489,126 @@ function fillEntryRow(row, entry) {
                 displayWord(entry) || entry.simplified || entry.traditional
             )}`;
             details.textContent = "Details";
-            actions.append(details);
+            links.append(details);
         }
         const report = document.createElement("button");
         report.type = "button";
         report.className = "report-link";
         report.textContent = "Report entry";
         report.addEventListener("click", () => openReportDialog(entry));
-        actions.append(report);
-        defsBox.append(actions);
+        links.append(report);
     }
 
+    // The action line is the entry's last row, under the dictionary chips.
     row.append(head, defsBox);
+    if (actions) row.append(actions);
     // Swap any glyph references (raw in definitions, placeholders in the
     // headword) for the tinted MOE pictures. See static/glyphs.js.
     if (typeof window.renderGlyphs === "function") window.renderGlyphs(row);
 }
+
+// The "Options" menu of one result. Its first item is a dropdown, "Add to Word List ▾": opening it lays
+// every word list over the page with a checkbox, and ticking one adds the word to that list (unticking
+// removes it). Signed out, a note says the lists are kept in this browser only.
+function entryOptions(entry) {
+    const word = {
+        simplified: entry.simplified || "",
+        traditional: entry.traditional || "",
+        pinyin: entry.pinyin || "",
+    };
+    const options = document.createElement("span");
+    options.className = "entry-options";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "report-link entry-options-toggle";
+    toggle.textContent = "Options";
+    toggle.setAttribute("aria-haspopup", "menu");
+    const menu = document.createElement("div");
+    menu.className = "entry-options-menu";
+    menu.setAttribute("role", "menu");
+
+    const select = document.createElement("button");
+    select.type = "button";
+    select.className = "entry-wordlist-select";
+    select.setAttribute("role", "menuitem");
+    select.setAttribute("aria-haspopup", "listbox");
+    select.setAttribute("aria-expanded", "false");
+    select.innerHTML = '<span>Add to Word List</span><span class="entry-wordlist-arrow" aria-hidden="true">▾</span>';
+    const overlay = document.createElement("div");
+    overlay.className = "entry-wordlist-overlay";
+    overlay.hidden = true;
+
+    const fill = () => {
+        overlay.replaceChildren();
+        const lists = loadWordLists();
+        if (!lists.length) {
+            const empty = document.createElement("p");
+            empty.className = "entry-wordlist-empty";
+            empty.textContent = "No word lists yet. Make one with + under Word Lists in the menu (☰).";
+            overlay.append(empty);
+            return;
+        }
+        const key = wordKey(word);
+        for (const list of lists) {
+            const label = document.createElement("label");
+            label.className = "entry-wordlist-item";
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            box.checked = (list.words || []).some((item) => wordKey(item) === key);
+            box.addEventListener("change", () => setWordInList(list.id, word, box.checked));
+            const name = document.createElement("span");
+            name.textContent = list.name;
+            label.append(box, name);
+            overlay.append(label);
+        }
+    };
+    const setOpen = (open) => {
+        if (open) fill();
+        overlay.hidden = !open;
+        select.setAttribute("aria-expanded", String(open));
+        // While the list is open the menu stays shown even when the pointer leaves it.
+        options.classList.toggle("open", open);
+    };
+    select.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setOpen(overlay.hidden);
+    });
+    options._closeWordLists = () => setOpen(false);
+    // Send just this word to Anki (the same dialog as a list's Export > Send to Anki), with the connection dot.
+    const anki = document.createElement("button");
+    anki.type = "button";
+    anki.className = "entry-anki-send";
+    anki.setAttribute("role", "menuitem");
+    const dot = document.createElement("span");
+    dot.className = "anki-dot";
+    dot.dataset.state = "checking";
+    anki.append("Send to Anki", dot);
+    // Checked when the menu is first shown, not for every result on the page.
+    options.addEventListener("mouseenter", () => updateAnkiDot(dot, anki), { once: true });
+    options.addEventListener("focusin", () => updateAnkiDot(dot, anki), { once: true });
+    anki.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setOpen(false);
+        openAnkiDialog({ id: "", name: shownHeadword(word), words: [word] });
+    });
+    menu.append(select, overlay, anki);
+    if (!GOOGLE) {
+        const note = document.createElement("p");
+        note.className = "entry-wordlist-note";
+        note.textContent = "Not logged in. Word lists will be saved to local storage.";
+        menu.append(note);
+        menu.classList.add("has-note");
+    }
+    options.append(toggle, menu);
+    return options;
+}
+
+// One listener for every result: a click outside an open word-list dropdown closes it.
+document.addEventListener("click", (event) => {
+    for (const options of document.querySelectorAll(".entry-options.open")) {
+        if (!options.contains(event.target)) options._closeWordLists?.();
+    }
+});
 
 // --- Bug report dialog --------------------------------------------------
 
@@ -3780,6 +4204,13 @@ function entryTier(entry, query) {
     return hasDefinitions ? 3 : 6;
 }
 
+// The sort position of a row's tier. A Latin-headword match (大house for "house") keeps tier 1 for its
+// colour but sorts after the substring matches (tier 5) and before the references (tier 6), as the
+// server does (relevance.tier_order).
+function tierSortKey(entry, query) {
+    return entry.latin_head ? 5.5 : entryTier(entry, query);
+}
+
 function entryCategory(entry) {
     // The server already ranked this row; use its category.
     if (Number.isInteger(entry.category)) return entry.category;
@@ -3894,12 +4325,14 @@ function render(entries, query) {
     mainResultCount = merged.length;
     // The exact-word page has no result count; it shows a "Details" label in the
     // same slot and style as the search page's "N RESULTS" line.
-    count.textContent = exactMode
+    count.textContent = listView
+        ? `${listView.name} · ${listView.count} WORD${listView.count === 1 ? "" : "S"}`
+        : exactMode
         ? "Details"
         : `${merged.length} RESULT${merged.length === 1 ? "" : "S"}`;
     results.append(count);
     window.__debugRender = { merged: merged.length, withDefs: withDefs.length, otherReading: otherReading.length, headwordsOnly: headwordsOnly.length, withoutReadingWithDefs: withoutReadingWithDefs.length, withoutReadingOnly: withoutReadingOnly.length, otherEntries: otherEntries.length, idsMain: idsMain.length, dialectMain: dialectMain.length, customDicts: state.customDicts, dicts: [...state.dicts], compact: state.compact };
-    if (!exactMode) updateTiming();
+    if (!exactMode && !listView) updateTiming();
 
     let hasEntry = false;
     let lastTier = 0;
@@ -3915,7 +4348,10 @@ function render(entries, query) {
     };
 
     try {
-        if (serverOrdered) {
+        if (listView) {
+            // A word list keeps the order the words were added in.
+            for (const entry of merged) appendEntry(entry);
+        } else if (serverOrdered) {
             // The server already ordered and merged the rows. Walk them in
             // order and put the heading before the first other-dictionary row.
             let headingShown = false;
@@ -3944,7 +4380,7 @@ function render(entries, query) {
             ];
             ordered.sort((a, b) => {
                 const category = entryCategory(a) - entryCategory(b);
-                return category || entryTier(a, query) - entryTier(b, query);
+                return category || tierSortKey(a, query) - tierSortKey(b, query);
             });
 
             const otherSet = new Set(otherEntries);
@@ -5279,6 +5715,7 @@ function performSearch(query) {
     // A search started from /word/<word> is a normal search at the home URL.
     if (exactMode) document.body.classList.remove("exact-mode");
     exactMode = false;
+    listView = null;
     history.pushState({ q: query }, "", `/?q=${encodeURIComponent(query)}`);
     annotate(query);
     // On a phone the soft keyboard stays up after the form is submitted; blur the
@@ -5287,9 +5724,72 @@ function performSearch(query) {
     if (window.matchMedia("(pointer: coarse)").matches) input.blur();
 }
 
+// The page of one word list (/?list=<id>): every saved word's entries, in the order the words were added,
+// shown like search results. Each word is looked up like the Details page (the exact API), six at a time.
+async function showWordList(id) {
+    const list = loadWordLists().find((item) => item.id === id);
+    exactMode = false;
+    document.body.classList.remove("exact-mode");
+    input.value = "";
+    updateClearButton();
+    clearResults();
+    showTagline(false);
+    revealInitialResults();
+    if (!list) {
+        listView = null;
+        setTitle("");
+        const missing = document.createElement("p");
+        missing.className = "results-count";
+        missing.textContent = "This word list is not in this browser";
+        results.append(missing);
+        return;
+    }
+    const words = Array.isArray(list.words) ? list.words : [];
+    listView = { id: list.id, name: list.name, count: words.length };
+    setTitle(list.name);
+    const seq = ++searchSeq;
+    const found = await lookUpWords(words);
+    if (seq !== searchSeq || !listView || listView.id !== id) return;
+    render(found.flat(), "");
+}
+
+// Every word's entries, like the Details page (the exact API), six requests at a time: [[entry, ...], ...] in
+// the words' order.
+async function lookUpWords(words) {
+    const found = new Array(words.length);
+    let next = 0;
+    const lookUp = async () => {
+        while (next < words.length) {
+            const at = next++;
+            const word = words[at];
+            const query = word.simplified || word.traditional;
+            let url = `/api/search?q=${encodeURIComponent(query)}&taiwan=${state.taiwan ? 1 : 0}&offset=0&lang=${encodeURIComponent(state.lang)}&script=${state.script}&exact=1`;
+            const dictsParam = selectedAnchorsParam();
+            if (dictsParam) url += `&dicts=${encodeURIComponent(dictsParam)}`;
+            if (DATA_VERSION) url += `&dv=${encodeURIComponent(DATA_VERSION)}`;
+            try {
+                const data = await (await fetch(url)).json();
+                found[at] = (data.results || []).filter(
+                    (entry) => entry.simplified === word.simplified || entry.traditional === word.traditional,
+                );
+            } catch (error) {
+                found[at] = [];
+            }
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, words.length) }, lookUp));
+    return found;
+}
+
 // Restore the view (results or home) from whatever is in the URL now.
 function restoreFromUrl() {
     const urlQuery = queryFromUrl();
+    const listId = new URLSearchParams(location.search).get("list");
+    if (listId && !urlQuery) {
+        showWordList(listId);
+        return;
+    }
+    listView = null;
     const wordQuery = window.__wordQuery || "";
     // A real ?q= wins over the /word/<word> page's embedded word.
     if (urlQuery && urlQuery !== wordQuery) exactMode = false;
@@ -5344,6 +5844,7 @@ function goHome(keepScroll = false) {
     showTagline(true);
     revealInitialResults();
     exactMode = false;
+    listView = null;
     document.body.classList.remove("exact-mode");
     history.pushState({}, "", "/");
     if (keepScroll) {
@@ -5624,6 +6125,713 @@ if (menuToggle && menuDropdown) {
             menuToggle.setAttribute("aria-expanded", "false");
         }
     });
+}
+
+// The menu's collapsible groups ("Lists", "Advanced"). On a computer several can be open at once; on a
+// phone (narrow or touch screen) opening one closes the others, so the menu stays short. Each group's
+// open/closed choice is remembered like the Search Options panel's.
+const menuGroups = [...document.querySelectorAll(".menu-group")];
+const menuGroupsOneAtATime = () =>
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 600px), (pointer: coarse)").matches;
+
+function setMenuGroupOpen(group, open, save = true) {
+    group.classList.toggle("open", open);
+    const toggle = group.querySelector(".menu-group-toggle");
+    if (toggle) toggle.setAttribute("aria-expanded", String(open));
+    if (!save) return;
+    try {
+        localStorage.setItem("yabai-menu-group-" + group.dataset.group, String(open));
+    } catch (e) {
+        // localStorage unavailable - nothing to save.
+    }
+}
+
+for (const group of menuGroups) {
+    let saved = null;
+    try {
+        saved = localStorage.getItem("yabai-menu-group-" + group.dataset.group);
+    } catch (e) {
+        // localStorage unavailable - start closed.
+    }
+    setMenuGroupOpen(group, saved === "true", false);
+    group.querySelector(".menu-group-toggle")?.addEventListener("click", () => {
+        const open = !group.classList.contains("open");
+        if (open && menuGroupsOneAtATime()) {
+            for (const other of menuGroups) {
+                if (other !== group && other.classList.contains("open")) setMenuGroupOpen(other, false);
+            }
+        }
+        setMenuGroupOpen(group, open);
+    });
+}
+// The menu's "Word Lists" group: one row per list (its name, "N words" under it, and ⋯ on hover, which
+// opens a small popup with "Rename"), then a "+" that makes "New List" with its name selected. A row is a
+// link to the list's page (/?list=<id>).
+const wordListsMenu = document.getElementById("menu-group-lists");
+let wordListPopup = null;
+
+function closeWordListPopup() {
+    wordListPopup?.remove();
+    wordListPopup = null;
+    wordListsMenu?.querySelectorAll(".menu-wordlist.actions-open").forEach((row) => row.classList.remove("actions-open"));
+}
+
+// --- Word list export: JSON, .apkg, or straight into Anki (AnkiConnect) ---------------------------
+// A card per saved word, in the order added: Simplified, Traditional, Pinyin, and Definition (HTML: the senses
+// of the dictionaries selected now, each under its dictionary's name; all of them when none is selected).
+function escapeText(text) {
+    return String(text ?? "").replace(/[&<>"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
+}
+
+// The definitions exactly as the page shows them for this word now (Compact or Detailed, the selected
+// dictionaries, merged blocks, every display setting): the word's rows are drawn off screen with entryRow, and
+// each shown dictionary's name and lines are read back, without the furigana readings and buttons.
+function definitionHtml(entries) {
+    if (!entries.length) return "";
+    const holder = document.createElement("div");
+    holder.setAttribute("aria-hidden", "true");
+    holder.style.cssText = "position:absolute;left:-100000px;top:0;width:900px;visibility:hidden;";
+    document.body.append(holder);
+    const parts = [];
+    try {
+        const rows = mergeEntries(entries).map((entry) => {
+            const row = entryRow(entry);
+            holder.append(row);
+            return { entry, row };
+        });
+        // One line of the page as text: no buttons, no furigana over cross-referenced words, a picture-only
+        // character as its alt text, "1. " with its space.
+        const lineText = (node) => {
+            const copy = node.cloneNode(true);
+            copy.querySelectorAll("button, svg, .furigana .reading, rt, .def-copy").forEach((child) => child.remove());
+            copy.querySelectorAll("img").forEach((img) => img.replaceWith(img.alt || ""));
+            copy.querySelectorAll(".def-source-num").forEach((num) => { num.textContent = `${num.textContent.trim()} `; });
+            return copy.textContent.replace(/\s+/g, " ").trim();
+        };
+        const notes = [];
+        for (const { entry, row } of rows) {
+            const blocks = [];
+            const defs = row.querySelector(".entry-defs");
+            if (!defs) continue;
+            // Each dictionary: its name in bold, then its lines (readings, subheaders, senses with their notes,
+            // "Classifier: ..."), as the page lists them.
+            for (const source of defs.querySelectorAll(":scope > .def-source")) {
+                const lines = [];
+                let name = "";
+                for (const child of source.children) {
+                    if (child.classList.contains("def-source-name") && !child.classList.contains("def-section-name") && !name) {
+                        name = child.textContent.trim();
+                        continue;
+                    }
+                    const text = lineText(child);
+                    if (text) lines.push(escapeText(text));
+                }
+                if (lines.length) blocks.push((name ? `<b>${escapeText(name)}</b><br>` : "") + lines.join("<br>"));
+            }
+            // The entry's own notes under all dictionaries ("Traditional forms: ...", the IDS note) go last.
+            for (const child of defs.querySelectorAll(":scope > :not(.def-source)")) {
+                const text = lineText(child);
+                if (text && !notes.includes(escapeText(text))) notes.push(escapeText(text));
+            }
+            if (!blocks.length) continue;
+            // A word with several readings shows each reading's definitions under it.
+            const reading = rows.length > 1 ? shownReadings([entry], entry) : "";
+            parts.push((reading ? `<i>${escapeText(reading)}</i><br>` : "") + blocks.join("<br><br>"));
+        }
+        if (notes.length) parts.push(notes.join("<br>"));
+    } finally {
+        holder.remove();
+    }
+    return parts.join("<br><br>");
+}
+
+function shownHeadword(word) {
+    const simplified = word.simplified || word.traditional || "";
+    const traditional = word.traditional || simplified;
+    if (state.scriptBoth && traditional !== simplified) return `${simplified} [${traditional}]`;
+    return state.script === "traditional" ? traditional : simplified;
+}
+
+function shownReadings(entries, word) {
+    const readings = entries.map((entry) => (state.taiwan && entry.pinyin_taiwan) || entry.pinyin).filter(Boolean);
+    const unique = [...new Set(readings.length ? readings : [word.pinyin].filter(Boolean))];
+    if (state.phonetic !== "zhuyin") return unique.join(" / ");
+    return unique
+        .map((reading) => {
+            const syllables = pinyinSyllables(reading);
+            return syllables.length ? phoneticTokens(syllables).map((token) => token.text).join(" ") : reading;
+        })
+        .join(" / ");
+}
+
+async function wordListCards(list) {
+    const words = Array.isArray(list.words) ? list.words : [];
+    const found = await lookUpWords(words);
+    return words.map((word, i) => {
+        const entries = found[i] || [];
+        const readings = [...new Set(entries.map((entry) => entry.pinyin).filter(Boolean))];
+        return {
+            simplified: word.simplified || "",
+            traditional: word.traditional || "",
+            pinyin: readings.join(" / ") || word.pinyin || "",
+            // As the page shows them now: the script setting (Simplified, Both, Traditional) and the reading
+            // settings (Taiwan readings, pinyin or zhuyin).
+            headword: shownHeadword(word),
+            reading: shownReadings(entries, word),
+            definition: definitionHtml(entries),
+        };
+    });
+}
+
+function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function safeFileName(name) {
+    return (name || "Word list").replace(/[\\/:*?"<>|]/g, "_");
+}
+
+async function exportWordListJson(list) {
+    const cards = await wordListCards(list);
+    const data = { name: list.name, exported: new Date().toISOString(), words: cards };
+    downloadBlob(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), `${safeFileName(list.name)}.json`);
+}
+
+async function exportWordListApkg(list) {
+    const cards = await wordListCards(list);
+    const response = await fetch("/api/wordlist/apkg", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: list.name, cards }),
+    });
+    if (!response.ok) throw new Error(`apkg ${response.status}`);
+    downloadBlob(await response.blob(), `${safeFileName(list.name)}.apkg`);
+}
+
+// AnkiConnect (the Anki add-on 2055492159) listens on this computer. Nothing has to be set up in it: any site
+// may call "requestPermission", and the first time Anki itself asks the user to allow this site (Yes is
+// remembered); after that every other action works from this page.
+const ANKICONNECT_URL = "https://ankiweb.net/shared/info/2055492159";
+let ankiAllowed = false;
+
+// On Android, AnkiDroid is reached through the "AnkiConnect Android" app, which serves the same API on the phone
+// (port 8765) but not every action: one it lacks answers with an error, not a network failure, so the calls below
+// fall back to the simpler action.
+const ANKICONNECT_ANDROID_URL = "https://github.com/KamWithK/AnkiconnectAndroid";
+const ANKIDROID_URL = "https://play.google.com/store/apps/details?id=com.ichi2.anki";
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+
+async function ankiConnect() {
+    if (ankiAllowed) return true;
+    try {
+        const result = await ankiRequest("requestPermission");
+        ankiAllowed = Boolean(result) && result.permission === "granted";
+    } catch (error) {
+        // Anki did not answer at all: not connected.
+        if (error instanceof TypeError) throw error;
+        // It answered but has no requestPermission (AnkiConnect Android): it serves every site.
+        await ankiRequest("version");
+        ankiAllowed = true;
+    }
+    return ankiAllowed;
+}
+
+// Add the notes Anki will take (canAddNotes; without it, all), with addNotes or one addNote at a time.
+async function ankiAddNotes(notes) {
+    let addable;
+    try {
+        addable = await ankiRequest("canAddNotes", { notes });
+    } catch (error) {
+        if (error instanceof TypeError) throw error;
+        addable = notes.map(() => true);
+    }
+    const ready = notes.filter((_note, i) => addable[i]);
+    if (!ready.length) return 0;
+    try {
+        const ids = await ankiRequest("addNotes", { notes: ready });
+        // A note Anki could not add comes back as null.
+        return Array.isArray(ids) ? ids.filter((noteId) => noteId !== null).length : ready.length;
+    } catch (error) {
+        if (error instanceof TypeError) throw error;
+        let added = 0;
+        for (const note of ready) {
+            try {
+                if (await ankiRequest("addNote", { note })) added += 1;
+            } catch (noteError) {
+                if (noteError instanceof TypeError) throw noteError;
+            }
+        }
+        return added;
+    }
+}
+
+async function ankiRequest(action, params = {}) {
+    const response = await fetch("http://127.0.0.1:8765", {
+        method: "POST",
+        body: JSON.stringify({ action, version: 6, params }),
+    });
+    const data = await response.json();
+    if (data.error) throw new Error(data.error);
+    return data.result;
+}
+
+// Green when Anki answers (and allows this site), red when it does not.
+function updateAnkiDot(dot, button) {
+    button.title = "Checking Anki…";
+    ankiConnect().then(
+        (ok) => {
+            dot.dataset.state = ok ? "on" : "off";
+            button.title = ok ? "Anki is connected" : "Anki did not allow this site";
+        },
+        () => {
+            dot.dataset.state = "off";
+            button.title = "Anki is not connected";
+        },
+    );
+}
+
+// "Anki is not connected. Please add the AnkiConnect add-on and restart.", AnkiConnect linking to the add-on.
+// On Android: AnkiDroid plus the AnkiConnect Android app.
+function ankiNotConnectedMessage() {
+    const message = document.createElement("span");
+    const link = (href, text) => {
+        const a = document.createElement("a");
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener";
+        a.textContent = text;
+        return a;
+    };
+    if (IS_ANDROID) {
+        message.append(
+            "Anki is not connected. Please install ",
+            link(ANKIDROID_URL, "AnkiDroid"),
+            " and the ",
+            link(ANKICONNECT_ANDROID_URL, "AnkiConnect Android"),
+            " app, and start its service.",
+        );
+    } else {
+        message.append("Anki is not connected. Please add the ", link(ANKICONNECT_URL, "AnkiConnect"), " add-on and restart.");
+    }
+    return message;
+}
+
+const ANKI_PREFS_KEY = "yabai-anki-export";
+// What can go in a field. Nothing is chosen for a field until the user picks it (the last choices for each note
+// type are remembered).
+const ANKI_SOURCES = [
+    ["", "(nothing)"],
+    ["headword", "Headword"],
+    ["reading", "Reading"],
+    ["definition", "Definitions"],
+    ["readingDefinition", "Reading + Definitions"],
+];
+
+// The order Anki lists decks and note types in: by name, ignoring case, numbers by value, a deck under its
+// parent ("A::B" right after "A").
+function ankiSort(names) {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    return [...names].sort((a, b) => {
+        const left = a.split("::");
+        const right = b.split("::");
+        for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
+            const order = collator.compare(left[i], right[i]);
+            if (order) return order;
+        }
+        return left.length - right.length;
+    });
+}
+
+function ankiPrefs() {
+    try {
+        return JSON.parse(localStorage.getItem(ANKI_PREFS_KEY)) || {};
+    } catch (error) {
+        return {};
+    }
+}
+
+// The result of a Send, left of the buttons, with a short colour flash so each click visibly answers.
+function showAnkiResult(text, kind) {
+    const result = document.getElementById("anki-result");
+    if (!result) return;
+    result.textContent = text;
+    result.dataset.kind = kind;
+    result.classList.remove("flash");
+    void result.offsetWidth; // restart the animation on every send
+    result.classList.add("flash");
+}
+
+// The list (or the one word, from a result's Options) the open dialog sends.
+let ankiDialogList = null;
+
+async function openAnkiDialog(list) {
+    const dialog = document.getElementById("anki-dialog");
+    if (!dialog) return;
+    ankiDialogList = list;
+    document.getElementById("anki-send").textContent = "Send";
+    showAnkiResult("", "");
+    const status = document.getElementById("anki-status");
+    const options = document.getElementById("anki-options");
+    const deckSelect = document.getElementById("anki-deck");
+    const modelSelect = document.getElementById("anki-model");
+    const fieldsBox = document.getElementById("anki-fields");
+    const send = document.getElementById("anki-send");
+    const prefs = ankiPrefs();
+    status.replaceChildren("Connecting to Anki… (the first time, Anki asks whether to allow this site)");
+    options.hidden = true;
+    send.disabled = true;
+    dialog.querySelector("h2").textContent = `Send "${list.name}" to Anki`;
+    status.hidden = false;
+    dialog.showModal();
+    let decks;
+    let models;
+    try {
+        if (!(await ankiConnect())) {
+            status.textContent = "Anki did not allow this site. Send again and choose Yes in Anki.";
+            return;
+        }
+        [decks, models] = await Promise.all([ankiRequest("deckNames"), ankiRequest("modelNames")]);
+    } catch (error) {
+        status.replaceChildren(ankiNotConnectedMessage());
+        return;
+    }
+    const fill = (select, names, wanted) => {
+        select.replaceChildren(...names.map((name) => new Option(name, name)));
+        if (names.includes(wanted)) select.value = wanted;
+    };
+    fill(deckSelect, ankiSort(decks), prefs.deck);
+    fill(modelSelect, ankiSort(models), prefs.model);
+    const showFields = async () => {
+        const model = modelSelect.value;
+        const names = await ankiRequest("modelFieldNames", { modelName: model });
+        const saved = (prefs.models || {})[model] || {};
+        fieldsBox.replaceChildren(
+            ...names.map((field, index) => {
+                const row = document.createElement("label");
+                row.className = "anki-field";
+                const name = document.createElement("span");
+                name.textContent = field;
+                const select = document.createElement("select");
+                select.dataset.field = field;
+                for (const [value, label] of ANKI_SOURCES) select.append(new Option(label, value));
+                select.value = ANKI_SOURCES.some(([value]) => value === saved[field]) ? saved[field] : "";
+                row.append(name, select);
+                return row;
+            }),
+        );
+    };
+    modelSelect.onchange = () => showFields().catch(() => {});
+    await showFields();
+    const count = (list.words || []).length;
+    status.textContent = list.id ? `${count} word${count === 1 ? "" : "s"} in this list.` : "";
+    options.hidden = false;
+    send.disabled = false;
+}
+
+function setUpAnkiDialog() {
+    const dialog = document.getElementById("anki-dialog");
+    if (!dialog) return;
+    // A changed deck, note type or field makes it a new send.
+    dialog.addEventListener("change", () => {
+        document.getElementById("anki-send").textContent = "Send";
+    });
+    document.getElementById("anki-cancel").addEventListener("click", () => dialog.close());
+    document.getElementById("anki-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const list = ankiDialogList;
+        if (!list) return;
+        const status = document.getElementById("anki-status");
+        const send = document.getElementById("anki-send");
+        const deck = document.getElementById("anki-deck").value;
+        const model = document.getElementById("anki-model").value;
+        const mapping = {};
+        for (const select of document.querySelectorAll("#anki-fields select")) mapping[select.dataset.field] = select.value;
+        const prefs = ankiPrefs();
+        localStorage.setItem(ANKI_PREFS_KEY, JSON.stringify({ deck, model, models: { ...(prefs.models || {}), [model]: mapping } }));
+        if (!Object.values(mapping).some(Boolean)) {
+            showAnkiResult("Choose what goes in at least one field.", "error");
+            return;
+        }
+        send.disabled = true;
+        showAnkiResult(`Looking up ${(list.words || []).length} word${(list.words || []).length === 1 ? "" : "s"}…`, "busy");
+        try {
+            const cards = await wordListCards(list);
+            const value = (card, source) =>
+                source === "headword"
+                    ? escapeText(card.headword)
+                    : source === "reading"
+                    ? escapeText(card.reading)
+                    : source === "definition"
+                    ? card.definition
+                    : source === "readingDefinition"
+                    ? [escapeText(card.reading), card.definition].filter(Boolean).join("<br><br>")
+                    : "";
+            const notes = cards.map((card) => ({
+                deckName: deck,
+                modelName: model,
+                fields: Object.fromEntries(Object.entries(mapping).map(([field, source]) => [field, value(card, source)])),
+                options: { allowDuplicate: false, duplicateScope: "deck" },
+                tags: ["yabai-search"],
+            }));
+            showAnkiResult("Sending to Anki…", "busy");
+            // Anki refuses a note whose first field is empty or already in the deck; send only the rest.
+            const added = await ankiAddNotes(notes);
+            const skipped = notes.length - added;
+            // Anki confirmed the notes: the button says so until something in the dialog changes.
+            if (added) send.textContent = "Sent!";
+            // Skipped: already in the deck, or the first field is empty.
+            showAnkiResult(`Notes added: ${added}\nNotes skipped: ${skipped}`, added ? "ok" : "none");
+        } catch (error) {
+            showAnkiResult(`Anki refused the notes: ${error.message}`, "error");
+        } finally {
+            send.disabled = false;
+        }
+    });
+}
+setUpAnkiDialog();
+
+// The ⋯ popup. It is fixed to the screen beside the button, because the menu clips what leaves it.
+function openWordListPopup(button, row, list) {
+    closeWordListPopup();
+    const popup = document.createElement("div");
+    popup.className = "wordlist-popup";
+    popup.setAttribute("role", "menu");
+    const rename = document.createElement("button");
+    rename.type = "button";
+    rename.setAttribute("role", "menuitem");
+    rename.textContent = "Rename";
+    rename.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeWordListPopup();
+        editWordListName(row, list);
+    });
+    // Delete asks first, in the same popup: the list and its words are gone for good.
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.setAttribute("role", "menuitem");
+    remove.className = "wordlist-popup-delete";
+    remove.textContent = "Delete";
+    remove.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const question = document.createElement("p");
+        question.className = "wordlist-popup-question";
+        question.textContent = `Delete "${list.name}"?`;
+        const buttons = document.createElement("div");
+        buttons.className = "wordlist-popup-buttons";
+        const cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.textContent = "Cancel";
+        cancel.addEventListener("click", (e) => {
+            e.stopPropagation();
+            closeWordListPopup();
+        });
+        const confirmDelete = document.createElement("button");
+        confirmDelete.type = "button";
+        confirmDelete.className = "wordlist-popup-delete";
+        confirmDelete.textContent = "Delete";
+        confirmDelete.addEventListener("click", (e) => {
+            e.stopPropagation();
+            closeWordListPopup();
+            deleteWordList(list.id);
+            // Its page is open: go home.
+            if (listView && listView.id === list.id) {
+                history.pushState({}, "", "/");
+                restoreFromUrl();
+            }
+        });
+        buttons.append(cancel, confirmDelete);
+        popup.replaceChildren(question, buttons);
+        place();
+        confirmDelete.focus();
+    });
+    // Export opens its own three choices in the same popup.
+    const exportButton = document.createElement("button");
+    exportButton.type = "button";
+    exportButton.setAttribute("role", "menuitem");
+    exportButton.textContent = "Export ▸";
+    exportButton.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const choice = (label, run) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.setAttribute("role", "menuitem");
+            button.textContent = label;
+            button.addEventListener("click", async (e) => {
+                e.stopPropagation();
+                const note = document.createElement("p");
+                note.className = "wordlist-popup-question";
+                note.textContent = `Looking up ${(list.words || []).length} words…`;
+                popup.replaceChildren(note);
+                place();
+                try {
+                    await run();
+                    closeWordListPopup();
+                } catch (error) {
+                    note.textContent = `Export failed: ${error.message}`;
+                    place();
+                }
+            });
+            return button;
+        };
+        const anki = document.createElement("button");
+        anki.type = "button";
+        anki.setAttribute("role", "menuitem");
+        // A dot shows whether Anki answers: green connected, red not (grey while asking).
+        const dot = document.createElement("span");
+        dot.className = "anki-dot";
+        dot.dataset.state = "checking";
+        anki.classList.add("anki-send");
+        anki.append("Send to Anki", dot);
+        anki.title = "Checking Anki…";
+        updateAnkiDot(dot, anki);
+        anki.addEventListener("click", (e) => {
+            e.stopPropagation();
+            closeWordListPopup();
+            openAnkiDialog(list);
+        });
+        popup.replaceChildren(
+            choice("Export as JSON", () => exportWordListJson(list)),
+            choice("Export as .apkg", () => exportWordListApkg(list)),
+            anki,
+        );
+        place();
+    });
+    popup.append(rename, exportButton, remove);
+    popup.addEventListener("click", (event) => event.stopPropagation());
+    document.body.append(popup);
+    // Under the button, right edges lined up, kept on screen (again when the confirmation widens it).
+    function place() {
+        const at = button.getBoundingClientRect();
+        const width = popup.offsetWidth;
+        popup.style.top = `${Math.round(at.bottom + 4)}px`;
+        popup.style.left = `${Math.round(Math.max(8, Math.min(at.right - width, document.documentElement.clientWidth - width - 8)))}px`;
+    }
+    place();
+    wordListPopup = popup;
+    row.classList.add("actions-open");
+}
+
+function editWordListName(row, list) {
+    const name = row.querySelector(".menu-wordlist-name");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "menu-wordlist-input";
+    input.value = list.name;
+    input.maxLength = 80;
+    input.setAttribute("aria-label", "Word list name");
+    let done = false;
+    const finish = (keep) => {
+        if (done) return;
+        done = true;
+        const value = input.value.trim();
+        if (keep && value) renameWordList(list.id, value);
+        renderWordListsMenu();
+    };
+    input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") finish(true);
+        else if (event.key === "Escape") finish(false);
+        event.stopPropagation();
+    });
+    input.addEventListener("blur", () => finish(true));
+    name.replaceWith(input);
+    input.focus();
+    input.select();
+}
+
+function renderWordListsMenu() {
+    if (!wordListsMenu) return;
+    closeWordListPopup();
+    wordListsMenu.replaceChildren();
+    const lists = loadWordLists();
+    const rows = document.createElement("ul");
+    rows.className = "menu-wordlists";
+    for (const list of lists) {
+        const row = document.createElement("li");
+        row.className = "menu-wordlist";
+        const link = document.createElement("a");
+        link.className = "menu-wordlist-link";
+        link.href = `/?list=${encodeURIComponent(list.id)}`;
+        const name = document.createElement("span");
+        name.className = "menu-wordlist-name";
+        name.textContent = list.name;
+        const count = document.createElement("span");
+        count.className = "menu-wordlist-count";
+        const n = (list.words || []).length;
+        count.textContent = `${n} word${n === 1 ? "" : "s"}`;
+        link.append(name, count);
+        link.addEventListener("click", (event) => {
+            // Typing the name (Rename) is not a click on the link.
+            if (link.querySelector("input")) {
+                event.preventDefault();
+                return;
+            }
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
+            event.preventDefault();
+            history.pushState({}, "", link.href);
+            menuDropdown?.classList.remove("open");
+            menuToggle?.setAttribute("aria-expanded", "false");
+            showWordList(list.id);
+            window.scrollTo(0, 0);
+        });
+        const more = document.createElement("button");
+        more.type = "button";
+        more.className = "menu-wordlist-more";
+        more.textContent = "⋯";
+        more.title = "List options";
+        more.setAttribute("aria-label", `Options for ${list.name}`);
+        more.setAttribute("aria-haspopup", "menu");
+        more.addEventListener("click", (event) => {
+            event.stopPropagation();
+            if (wordListPopup && row.classList.contains("actions-open")) closeWordListPopup();
+            else openWordListPopup(more, row, list);
+        });
+        row.append(link, more);
+        rows.append(row);
+    }
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "dict-add-lang menu-wordlist-add";
+    add.textContent = "+";
+    add.title = "New word list";
+    add.setAttribute("aria-label", "New word list");
+    add.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const list = createWordList("New List");
+        const row = [...wordListsMenu.querySelectorAll(".menu-wordlist")].pop();
+        if (row) editWordListName(row, list);
+    });
+    const addCell = document.createElement("div");
+    addCell.className = "menu-wordlist-add-cell";
+    addCell.append(add);
+    wordListsMenu.append(rows, addCell);
+}
+
+renderWordListsMenu();
+// Another tab, or a dropdown on a result, changed the lists. (The "New List" just made is in edit mode;
+// its own renderWordListsMenu call runs when the name is set.)
+document.addEventListener("yabai:word-lists", () => {
+    if (!wordListsMenu?.querySelector(".menu-wordlist-input")) renderWordListsMenu();
+});
+window.addEventListener("storage", (event) => {
+    if (event.key === WORD_LISTS_KEY) renderWordListsMenu();
+});
+// A click anywhere else, a scroll, or the menu closing closes an open ⋯ popup.
+document.addEventListener("click", closeWordListPopup);
+window.addEventListener("scroll", closeWordListPopup, { passive: true });
+wordListsMenu?.addEventListener("scroll", closeWordListPopup, { passive: true });
+
+// A phone that remembered several open groups (from a wide window) keeps only the first one open.
+if (menuGroupsOneAtATime()) {
+    menuGroups.filter((group) => group.classList.contains("open")).slice(1)
+        .forEach((group) => setMenuGroupOpen(group, false, false));
 }
 
 // Pick one of the three script choices: Simplified, Both, Traditional.

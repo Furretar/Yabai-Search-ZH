@@ -29,80 +29,6 @@ def staff():
     return get_user_model().objects.create_user("boss", password=PASSWORD, is_staff=True)
 
 
-def test_signup_creates_an_account_and_logs_in(web):
-    response = web.post(
-        "/accounts/signup/",
-        {"username": "newuser", "password1": PASSWORD, "password2": PASSWORD},
-    )
-    assert response.status_code == 302
-    assert get_user_model().objects.filter(username="newuser").exists()
-    assert "_auth_user_id" in web.session
-
-
-def test_signup_rejects_a_weak_password(web):
-    response = web.post(
-        "/accounts/signup/",
-        {"username": "weak", "password1": "12345678", "password2": "12345678"},
-    )
-    assert response.status_code == 400
-    assert not get_user_model().objects.filter(username="weak").exists()
-
-
-def test_signup_can_be_closed(web, settings):
-    settings.SIGNUPS_OPEN = False
-    assert web.get("/accounts/signup/").status_code == 404
-
-
-def test_login_and_logout(web, user):
-    assert web.post("/accounts/login/", {"username": "alice", "password": PASSWORD}).status_code == 302
-    assert "_auth_user_id" in web.session
-    # Logging out is a POST (a plain link must not be able to log someone out).
-    assert web.get("/accounts/logout/").status_code == 405
-    assert web.post("/accounts/logout/").status_code == 302
-    assert "_auth_user_id" not in web.session
-
-
-def test_login_locks_out_after_repeated_failures(web, user):
-    from accounts.throttle import login_throttle
-
-    login_throttle.clear("user:alice")
-    for _ in range(8):
-        assert web.post("/accounts/login/", {"username": "alice", "password": "wrong"}).status_code == 200
-    blocked = web.post("/accounts/login/", {"username": "alice", "password": PASSWORD})
-    assert blocked.status_code == 429
-    login_throttle.clear("user:alice", "ip:127.0.0.1")
-
-
-def test_settings_api_needs_login(web):
-    assert web.get("/api/account/settings").status_code == 401
-
-
-def test_settings_roundtrip_and_csrf(user):
-    strict = Client(enforce_csrf_checks=True)
-    strict.force_login(user)
-    # Without the token a PUT is refused.
-    assert strict.put("/api/account/settings", json.dumps({"theme": "dark"}), content_type="application/json").status_code == 403
-    # The index page sets the csrftoken cookie for signed-in users.
-    strict.get("/")
-    token = strict.cookies["csrftoken"].value
-    ok = strict.put(
-        "/api/account/settings",
-        json.dumps({"theme": "dark"}),
-        content_type="application/json",
-        headers={"X-CSRFToken": token},
-    )
-    assert ok.status_code == 200
-    assert strict.get("/api/account/settings").json()["data"] == {"theme": "dark"}
-
-
-def test_settings_are_per_user(user, staff):
-    first, second = Client(), Client()
-    first.force_login(user)
-    second.force_login(staff)
-    first.put("/api/account/settings", json.dumps({"a": 1}), content_type="application/json")
-    assert second.get("/api/account/settings").json()["data"] == {}
-
-
 def test_reports_page_is_staff_only(web, user, staff):
     anonymous = web.get("/reports")
     assert anonymous.status_code == 302 and "/accounts/login/" in anonymous["Location"]
@@ -149,75 +75,6 @@ def test_report_endpoint_is_throttled(web, tmp_path, monkeypatch):
     body = json.dumps({"kind": "bug", "word": "好", "message": "hi"})
     codes = [web.post("/api/report", body, content_type="application/json").status_code for _ in range(12)]
     assert codes[:10] == [200] * 10 and codes[10:] == [429, 429]
-
-
-def test_repeated_signup_post_logs_in_instead_of_failing(web):
-    """The Worker may deliver a signup twice (laptop wrote, then a 502, then tablet)."""
-    data = {"username": "twice", "password1": PASSWORD, "password2": PASSWORD}
-    assert web.post("/accounts/signup/", data).status_code == 302
-    web.post("/accounts/logout/")
-    again = web.post("/accounts/signup/", data)
-    assert again.status_code == 302
-    assert "_auth_user_id" in web.session
-    assert get_user_model().objects.filter(username="twice").count() == 1
-
-
-def test_repeated_signup_with_a_different_password_is_still_refused(web):
-    web.post("/accounts/signup/", {"username": "taken", "password1": PASSWORD, "password2": PASSWORD})
-    web.post("/accounts/logout/")
-    other = "another-long-password-7"
-    response = web.post("/accounts/signup/", {"username": "taken", "password1": other, "password2": other})
-    assert response.status_code == 400
-    assert "_auth_user_id" not in web.session
-
-
-def test_auth_pages_use_the_site_palette_and_dynamic_requirements(web):
-    """The auth pages match the site and only explain rules after a bad input."""
-    login = web.get("/accounts/login/").content.decode()
-    signup = web.get("/accounts/signup/").content.decode()
-    for html in (login, signup):
-        assert "/static/variables.css" in html
-        assert "/static/auth.css" in html
-        assert "/static/auth.js" in html
-        assert "#2f6fed" not in html
-
-    root = Path(__file__).resolve().parents[1]
-    variables = (root / "yabai_search/static/variables.css").read_text(encoding="utf-8")
-    assert "--accent: #ffca28" in variables
-    css = (root / "yabai_search/static/auth.css").read_text(encoding="utf-8")
-    assert ".helptext" in css and "display: none" in css
-    assert ".helptext.show" in css
-    js = (root / "yabai_search/static/auth.js").read_text(encoding="utf-8")
-    assert 'help.classList.toggle("show"' in js
-
-
-def test_signup_accepts_a_short_password(web):
-    """The old 10-character minimum is gone."""
-    response = web.post(
-        "/accounts/signup/",
-        {"username": "shorty", "password1": "abc", "password2": "abc"},
-    )
-    assert response.status_code == 302
-    assert get_user_model().objects.filter(username="shorty").exists()
-
-
-def test_signup_accepts_a_common_password(web):
-    """The CommonPasswordValidator is gone."""
-    response = web.post(
-        "/accounts/signup/",
-        {"username": "commonuser", "password1": "password", "password2": "password"},
-    )
-    assert response.status_code == 302
-    assert get_user_model().objects.filter(username="commonuser").exists()
-
-
-def test_logged_in_menu_shows_name_beside_avatar_and_logout_on_right(web, user):
-    web.force_login(user)
-    html = web.get("/").content.decode()
-    assert 'class="menu-account-left"' in html
-    assert 'class="menu-account-name">alice<' in html
-    assert ">Log out<" in html
-    assert "Log out (alice)" not in html
 
 
 # --- multi-host: only the global writer may write ---------------------------------------
@@ -267,9 +124,142 @@ def test_gate_is_off_without_a_node_name(monkeypatch):
     assert gate(_request("/accounts/signup/")).status_code == 200
 
 
-def test_settings_get_does_not_create_a_row(web, user):
-    from accounts.models import UserSettings
+# --- Sign in with Google (username/password accounts are retired; the server keeps no user data) -------------
 
-    web.force_login(user)
-    assert web.get("/api/account/settings").json() == {"data": {}, "updated_at": None}
-    assert not UserSettings.objects.exists()
+
+@pytest.fixture
+def google(monkeypatch, tmp_path):
+    """A configured Google OAuth client, with Google's token endpoint replaced by `answers`."""
+    from dictionary import google_auth
+
+    secret = tmp_path / "secret"
+    secret.write_text("shh")
+    monkeypatch.setenv("YABAI_GOOGLE_CLIENT_ID", "cid.apps.googleusercontent.com")
+    monkeypatch.setenv("YABAI_GOOGLE_CLIENT_SECRET_FILE", str(secret))
+    answers = []
+    sent = []
+
+    def post_form(url, fields):
+        sent.append(fields)
+        return answers.pop(0)
+
+    monkeypatch.setattr(google_auth, "_post_form", post_form)
+    return google_auth, answers, sent
+
+
+def _id_token(**claims):
+    import base64
+
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"x.{payload}.y"
+
+
+def _sign_in(web, google, drive=False):
+    google_auth, answers, _sent = google
+    start = web.get("/auth/google/start?next=/?q=hi" + ("" if drive else "&drive=0"))
+    assert start.status_code == 302 and start["Location"].startswith(google_auth.AUTH_URL)
+    from urllib.parse import parse_qs, urlparse
+
+    query = parse_qs(urlparse(start["Location"]).query)
+    tokens = {"id_token": _id_token(sub="123", email="a@example.com", name="Alice",
+                                     aud="cid.apps.googleusercontent.com", iss="https://accounts.google.com"),
+              "scope": "openid email profile" + (" " + google_auth.DRIVE_SCOPE if drive else "")}
+    if drive:
+        tokens["refresh_token"] = "refresh-1"
+    answers.append(tokens)
+    back = web.get(f"/auth/google/callback?state={query['state'][0]}&code=abc")
+    assert back.status_code == 302 and back["Location"] == "/?q=hi"
+    return query
+
+
+def test_login_and_signup_pages_offer_only_google(web, google):
+    for path in ("/accounts/login/", "/accounts/signup/"):
+        html = web.get(path).content.decode()
+        assert "Sign in with Google" in html and 'type="password"' not in html
+
+
+def test_login_page_says_when_google_is_not_set_up(web, monkeypatch):
+    monkeypatch.delenv("YABAI_GOOGLE_CLIENT_ID", raising=False)
+    assert "not set up" in web.get("/accounts/login/").content.decode()
+
+
+def test_signing_in_asks_for_drive_by_default(web, google):
+    from urllib.parse import parse_qs, urlparse
+
+    start = web.get("/auth/google/start?next=/")
+    query = parse_qs(urlparse(start["Location"]).query)
+    assert "drive.appdata" in query["scope"][0] and query["access_type"] == ["offline"]
+
+
+def test_google_sign_in_sets_a_cookie_and_shows_the_name_without_tokens(web, google):
+    query = _sign_in(web, google)
+    assert "drive.appdata" not in query["scope"][0]
+    html = web.get("/").content.decode()
+    assert 'class="menu-account-name">Alice<' in html and ">Log out<" in html
+    assert '"drive": false' in html and "refresh-1" not in html and "shh" not in html
+    # Nothing about the user is written to the database.
+    assert get_user_model().objects.count() == 0
+
+
+def test_connecting_drive_asks_for_the_app_data_folder_and_gives_tokens(web, google):
+    query = _sign_in(web, google, drive=True)
+    assert "drive.appdata" in query["scope"][0] and query["access_type"] == ["offline"]
+    assert '"drive": true' in web.get("/").content.decode()
+    google_auth, answers, sent = google
+    answers.append({"access_token": "at-1", "expires_in": 3600})
+    data = web.get("/api/google/token").json()
+    assert data["access_token"] == "at-1" and sent[-1]["refresh_token"] == "refresh-1"
+
+
+def test_token_needs_drive_and_a_forged_cookie_is_ignored(web, google):
+    assert web.get("/api/google/token").status_code == 401
+    _sign_in(web, google)
+    assert web.get("/api/google/token").status_code == 401  # signed in, Drive not connected
+    web.cookies["yabai_google"] = "forged"
+    assert ">Log in<" in web.get("/").content.decode()
+
+
+def test_callback_refuses_a_wrong_state_and_next_stays_on_the_site(web, google):
+    web.get("/auth/google/start?next=//evil.example/")
+    assert web.get("/auth/google/callback?state=wrong&code=abc").status_code == 400
+    google_auth = google[0]
+    assert google_auth._safe_next("//evil.example/") == "/" and google_auth._safe_next("https://x") == "/"
+
+
+def test_google_logout_removes_the_cookie(google):
+    web = Client()
+    _sign_in(web, google)
+    response = web.post("/auth/google/logout", {"next": "/"})
+    assert response.status_code == 302
+    assert ">Log in<" in web.get("/").content.decode()
+
+
+# --- Word list export ---------------------------------------------------------------------------------------------
+
+
+def test_word_list_apkg_is_an_anki_package_with_one_note_per_word(web):
+    import io
+    import sqlite3
+    import tempfile
+    import zipfile
+
+    cards = [
+        {"simplified": "学习", "traditional": "學習", "pinyin": "xué xí", "definition": "<b>CC-CEDICT</b><br>1. to learn"},
+        {"simplified": "中国", "traditional": "中國", "pinyin": "Zhōng guó", "definition": "China"},
+    ]
+    response = web.post("/api/wordlist/apkg", json.dumps({"name": "HSK 1", "cards": cards}),
+                        content_type="application/json")
+    assert response.status_code == 200 and "HSK%201.apkg" in response["Content-Disposition"]
+    archive = zipfile.ZipFile(io.BytesIO(response.content))
+    assert sorted(archive.namelist()) == ["collection.anki2", "media"]
+    with tempfile.NamedTemporaryFile(suffix=".anki2") as handle:
+        handle.write(archive.read("collection.anki2"))
+        handle.flush()
+        connection = sqlite3.connect(handle.name)
+        notes = [row[0].split("\x1f") for row in connection.execute("SELECT flds FROM notes ORDER BY id")]
+        decks = json.loads(connection.execute("SELECT decks FROM col").fetchone()[0])
+        assert connection.execute("SELECT COUNT(*) FROM cards").fetchone()[0] == 2
+        connection.close()
+    assert sorted(note[0] for note in notes) == ["中国", "学习"] and any(n[3].startswith("<b>CC") for n in notes)
+    assert "HSK 1" in {deck["name"] for deck in decks.values()}
+    assert web.post("/api/wordlist/apkg", "nope", content_type="application/json").status_code == 400

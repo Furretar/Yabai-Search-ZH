@@ -350,11 +350,13 @@ def test_non_standard_pinyin_falls_through_to_definitions():
     assert not pinyin_match
     words = {entry["simplified"] for entry in entries}
     assert "词汇" in words
-    # An unquoted Latin query also matches Latin text inside a headword or a
-    # reading, and those tier-0 rows come first.
-    assert entries[0]["simplified"] == "word姐"
-    assert entries[0]["tier"] == 1
-    assert entries[0]["category"] == 1
+    # An unquoted Latin query also matches Latin text inside a Chinese headword or a reading. Those rows
+    # come after every definition match (tiers 2-5) and before the reference matches.
+    at = next(i for i, entry in enumerate(entries) if entry["simplified"] == "word姐")
+    assert entries[at]["tier"] == 1 and entries[at]["latin_head"] and entries[at]["category"] == 1
+    # Before it: headwords written only in Latin letters (they stay first), then the definition matches.
+    assert at > 0 and all(entry.get("tier") in (2, 3, 4, 5) or (entry.get("tier") == 1 and not entry.get("latin_head"))
+                          for entry in entries[:at])
     # A real pinyin query still takes the pinyin path.
     _entries, pinyin_match = db.search("shan", limit=10, part="all", hydrate=0)
     assert pinyin_match

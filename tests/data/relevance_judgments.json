@@ -2,11 +2,11 @@
  {
   "query": "word",
   "expected": [
-   "word姐",
    "字",
    "说话",
    "词",
-   "单词"
+   "单词",
+   "word姐"
   ],
   "entries": [
    {

@@ -42,8 +42,10 @@ def test_home_page_has_search_title_and_debug_download(client):
     assert 'class="site-subtitle"' in html
     # The debug log download lives in the hamburger menu for every client.
     assert 'id="download-log-button"' in html
-    assert "Debug Log" in html
-    assert 'class="menu-item"' in html
+    assert "Download Debug Log" in html
+    assert 'class="menu-item menu-item-start"' in html
+    # The menu's collapsible groups.
+    assert 'data-group="lists"' in html and 'data-group="advanced"' in html
     assert 'id="copy-log-button"' not in html
     assert "Copy debug log" not in html
     assert "glyphs.js" in html
@@ -332,7 +334,7 @@ def test_details_page_shows_details_in_the_results_slot():
     js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
     css = (ROOT / "yabai_search/static/style.css").read_text(encoding="utf-8")
     assert '? "Details"' in js
-    assert "if (!exactMode) updateTiming();" in js
+    assert "if (!exactMode && !listView) updateTiming();" in js
     assert "if (!count || exactMode || lastSearchMs === null)" in js
     assert ".exact-mode .results-count {" in css
     assert "display: block;" in css

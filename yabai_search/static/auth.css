@@ -150,3 +150,27 @@ button:hover {
 a {
     color: var(--accent);
 }
+
+/* "Sign in with Google": Google's own look (white button, the four-colour G). */
+.google-button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .75rem;
+    padding: .65rem 1rem;
+    border: 1px solid #dadce0;
+    border-radius: .4rem;
+    background: #fff;
+    color: #3c4043;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.google-button:hover {
+    background: #f8f9fa;
+}
+
+.google-button svg {
+    width: 1.25rem;
+    height: 1.25rem;
+}

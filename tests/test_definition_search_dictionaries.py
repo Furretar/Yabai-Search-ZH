@@ -210,7 +210,7 @@ def test_api_taiwan_definition_search_lists_everything_under_other(
     import yabai_search.services as _main
 
     monkeypatch.setattr(_main, "_RANK_CACHE_ENABLED", False)
-    monkeypatch.setattr(_main, "_rank_cache_get_or_compute", lambda key, compute: (compute(), "skipped"))
+    monkeypatch.setattr(_main, "_rank_cache_get_or_compute", lambda key, compute, need=0: (compute(), "skipped"))
     import re as _re
 
     def _mock_match(entries, query):

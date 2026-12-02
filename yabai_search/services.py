@@ -235,18 +235,56 @@ def _evict_rank_cache_locked() -> None:
         total -= len(value[0]) + len(value[1])
 
 
-def _rank_cache_get_or_compute(key: tuple, compute):
+# A list kept on disk (the result cache) holds only the rows of its first groups (merged words), 40 pages
+# of 25, plus the full counts: the list of a one-letter search held all ~300,000 rows (13 MB), took
+# seconds to read back, and the few that filled the shipped file's budget pushed the rest ("a") out.
+# A deeper page is computed in full. Pages up to here are identical (see _stored_state).
+_STORED_GROUPS = int(os.environ.get("YABAI_RESULT_CACHE_GROUPS", "1000"))
+
+
+def _stored_state(value):
+    """The state to write to disk: the rows of the first _STORED_GROUPS groups only.
+
+    group_rows orders groups by their first row, so keeping every row of the first groups (in their
+    order) and dropping the rest pages exactly like the full list for those groups. The full counts
+    go in counters["_stored"]; the fuzzy tail, which comes after every group, is cut the same way.
+    """
+    if not (isinstance(value, tuple) and len(value) == 6 and isinstance(value[4], dict)):
+        return value
+    results, fuzzy, pinyin_match, english_match, counters, timings = value
+    if os.environ.get("YABAI_SERVER_ORDER", "1") == "0" or _STORED_GROUPS <= 0:
+        return value
+    groups = db.group_rows(results)
+    if len(groups) + len(fuzzy) <= _STORED_GROUPS:
+        return value
+    keep = {group[0].get("simplified") or group[0].get("traditional") or "" for group in groups[:_STORED_GROUPS]}
+    rows = [row for row in results if (row.get("simplified") or row.get("traditional") or "") in keep]
+    stored = {"groups": len(groups), "fuzzy": len(fuzzy), "upto": _STORED_GROUPS}
+    return (rows, fuzzy[: max(0, _STORED_GROUPS - len(groups))], pinyin_match, english_match,
+            {**counters, "_stored": stored}, timings)
+
+
+def _too_short(value, need: int) -> bool:
+    """True for a shortened list (_stored_state) that does not reach group `need`."""
+    stored = value[4].get("_stored") if isinstance(value, tuple) and len(value) == 6 and isinstance(value[4], dict) else None
+    return bool(stored) and need > stored["upto"]
+
+
+def _rank_cache_get_or_compute(key: tuple, compute, need: int = 0):
     """Return (state, status) with single-flight computation per key.
 
     Status is "hit", "miss", or "skipped" (cache disabled or budget zero).
     Identical concurrent requests wait for the leader instead of each running
-    the whole search.
+    the whole search. `need` is how many groups the requested page reaches (offset + limit): a
+    shortened list read from disk that does not reach it is computed again in full.
     """
     if not _RANK_CACHE_ENABLED or _RANK_CACHE_MAX_ROWS <= 0:
         return compute(), "skipped"
     while True:
         with _rank_cache_lock:
             hit = _rank_cache.get(key)
+            if hit is not None and _too_short(hit, need):
+                hit = None  # a shortened list, and the page is deeper: compute the whole list below
             if hit is not None:
                 _rank_cache.move_to_end(key)
                 return hit, "hit"
@@ -261,12 +299,14 @@ def _rank_cache_get_or_compute(key: tuple, compute):
         # A list this machine (or the prebuild) already computed for this exact data and code
         # version is read from disk; otherwise compute it and keep it for the next restart.
         value = expensive_search_cache.get(key)
+        if value is not None and _too_short(value, need):
+            value = None  # shortened on disk, and the page is deeper
         if value is not None:
             status = "disk"
         else:
             started = time.perf_counter()
             value = compute()
-            expensive_search_cache.put(key, value, time.perf_counter() - started)
+            expensive_search_cache.put(key, _stored_state(value), time.perf_counter() - started)
     except BaseException:
         with _rank_cache_lock:
             _rank_cache_events.pop(key, None)
@@ -1103,6 +1143,7 @@ def api_search(
                 state, rank_cache_status = _rank_cache_get_or_compute(
                     cache_key,
                     lambda: _wildcard_search_state(q, taiwan, selected_dicts),
+                    need=offset + db.ALL_PAGE_SIZE,
                 )
                 (
                     results,
@@ -1115,12 +1156,15 @@ def api_search(
                 counters.update(cached_counters)
                 timings.update(cached_timings)
                 counters["rank_cache"] = rank_cache_status
+                stored = counters.pop("_stored", None)
                 # Page whole simplified-headword groups, like a normal search,
                 # so a wildcard search cannot split 了/瞭 across two pages.
                 if os.environ.get("YABAI_SERVER_ORDER", "1") != "0":
                     results, total = _page_groups_copy(
                         results, offset, db.ALL_PAGE_SIZE
                     )
+                    if stored:
+                        total = stored["groups"]
                 else:
                     total = len(results)
                     results = results[offset : offset + db.ALL_PAGE_SIZE]
@@ -1233,6 +1277,7 @@ def api_search(
             state, rank_cache_status = _rank_cache_get_or_compute(
                 cache_key,
                 lambda: _normal_search_state(q, limit, taiwan, selected_dicts),
+                need=offset + limit,
             )
             (
                 results,
@@ -1245,14 +1290,19 @@ def api_search(
             counters.update(cached_counters)
             timings.update(cached_timings)
             counters["rank_cache"] = rank_cache_status
+            # A list read back from disk is shortened: its full counts (_stored_state).
+            stored = counters.pop("_stored", None)
             # Page whole simplified-headword groups, so one word (e.g. 了 with
             # 瞭) cannot appear on two pages and the total counts merged words.
             # YABAI_SERVER_ORDER=0 restores the old raw-row paging.
             if os.environ.get("YABAI_SERVER_ORDER", "1") != "0":
                 results, official_total = _page_groups_copy(results, offset, limit)
+                fuzzy_total = len(fuzzy)
+                if stored:
+                    official_total, fuzzy_total = stored["groups"], stored["fuzzy"]
                 counters["official_total"] = official_total
-                counters["fuzzy_total"] = len(fuzzy)
-                total = official_total + len(fuzzy)
+                counters["fuzzy_total"] = fuzzy_total
+                total = official_total + fuzzy_total
                 # Fuzzy rows start only after every official group. The first
                 # pages are entirely official, so this slice is empty there.
                 fuzzy_start = max(0, offset - official_total)

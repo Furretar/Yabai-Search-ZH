@@ -159,14 +159,14 @@ def main() -> None:
     words = queries(args.chars)
     jobs = [
         (rank, word, lang, ",".join(DEFAULTS[lang]))
-        for lang in ("EN", "ZH", "TW")
+        for lang in ("EN", "ZH", "TW", "JP")
         for word, rank in words
     ]
     jobs.sort(key=lambda job: job[0])   # most searched first
     if args.scope == "slow":
         # The one- and two-letter pinyin starts, and the commonest single characters: with every Wikipedia and
         # Baidu title in the index a common character matches over 100,000 rows (5-10 s cold).
-        chars = [job for job in jobs if len(job[1]) == 1 and CJK_RE.fullmatch(job[1])][: args.slow_chars * 3 * 2]
+        chars = [job for job in jobs if len(job[1]) == 1 and CJK_RE.fullmatch(job[1])][: args.slow_chars * 4 * 2]
         jobs = [job for job in jobs if re.fullmatch(r"[a-z]{1,2}", job[1])] + chars
     else:
         jobs = jobs[: args.searches]

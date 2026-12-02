@@ -101,11 +101,11 @@ Definition searches have 2 categories and 6 tiers:
 
 Category 1:
 
-1. Entries with Latin text inside a Chinese headword (e.g. `word姐` for `word`)
-2. Entries with an exact matching definition (articles stripped, so `speak` still matches `to speak` etc)
-3. Entries containing the query in their definitions, excluding notes
-4. Entries containing the query in their definitions, only inside notes/parentheses
-5. Entries containing the substring (e.g. `word` matches `sword`)
+1. Entries with an exact matching definition (articles stripped, so `speak` still matches `to speak` etc)
+2. Entries containing the query in their definitions, excluding notes
+3. Entries containing the query in their definitions, only inside notes/parentheses
+4. Entries containing the substring (e.g. `word` matches `sword`)
+5. Entries with Latin text inside a Chinese headword (e.g. `word姐` for `word`)
 6. Entries containing the query in a reference (`variant of...`)
 
 Category 2:

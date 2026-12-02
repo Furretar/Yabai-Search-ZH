@@ -710,12 +710,12 @@ def test_pinyin_match_flag(search):
 
 
 def test_unquoted_word_includes_word_jie(search):
-    """An unquoted Latin query keeps Latin headword/reading matches."""
+    """An unquoted Latin query keeps Latin headword/reading matches, after the definition matches."""
     data = search("word", limit=25)
     assert data["pinyin_match"] is False
     words = _words(data)
-    assert words[0] == "word姐"
-    assert data["results"][0]["tier"] == 1
+    assert words[0] != "word姐"
+    assert not data["results"][0].get("latin_head")
     assert "词汇" in words
 
 

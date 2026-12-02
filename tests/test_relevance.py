@@ -86,13 +86,16 @@ def test_shuffle_invariance():
 
 
 def test_tier_dominates_frequency():
-    """A tier 1 row beats a tier 2 row even if its frequency rank is worse."""
+    """The tier decides before the frequency, and a Latin-headword match (tier 1) sorts after the
+    substring matches (tier 5) and before the references (tier 6), however common it is."""
     rows = [
-        entry("词", "word", rank=1),
-        entry("word姐", "my big sister", rank=999),
+        entry("詞", "variant of word", rank=1),
+        entry("word姐", "my big sister", rank=1),
+        entry("关键词", "keyword", rank=999),
+        entry("词", "word", rank=999),
     ]
     ranked = relevance.rank_entries(rows, "word")
-    assert [row["simplified"] for row in ranked] == ["word姐", "词"]
+    assert [row["simplified"] for row in ranked] == ["词", "关键词", "word姐", "詞"]
 
 
 def test_capitalized_query_prefers_exact_whole_gloss():

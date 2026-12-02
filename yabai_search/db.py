@@ -3056,6 +3056,8 @@ def _attach_relevance(entries: list[dict], query: str) -> list[dict]:
         if features is not None:
             entry["_relevance"] = True
             entry["tier"] = features.tier
+            if features.tier == relevance.HEADWORD_TIER:
+                entry["latin_head"] = True  # the page sorts it after tier 5 (relevance.tier_order)
     return entries
 
 
@@ -9393,6 +9395,10 @@ def _latin_candidate_rows() -> list[dict]:
         return _LATIN_CANDIDATE_CACHE
 
 
+# A Han character in a headword: a Latin match in such a headword sorts after the definition matches.
+_CJK_IN_HEADWORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003134f]")
+
+
 def _latin_candidates(query: str, limit: int) -> list[dict]:
     """Rows whose headword or reading contains `query` as Latin text.
 
@@ -9447,12 +9453,13 @@ def search(
     _skip_pinyin: bool = False,
     hydrate: int | None = None,
 ) -> tuple[list[dict], bool]:
-    """Search the dictionary, adding tier-0 Latin headword/reading matches.
+    """Search the dictionary, adding the Latin headword/reading matches.
 
     The core search finds headwords, readings and definitions. For an unquoted
     Latin query, rows whose headword or reading contains the query as Latin
-    text are prepended at tier 0 (``word`` finds ``word姐`` first). Quoted
-    queries stay definition-only. `part="secondary"` never prepends them, so
+    text (``word`` finds ``word姐``) are added after the definition matches and
+    before the reference matches (relevance.tier_order). Quoted queries stay
+    definition-only. `part="secondary"` never prepends them, so
     the primary and secondary halves still merge into the same list.
     """
     entries, pinyin_match = _search_core(
@@ -9492,7 +9499,21 @@ def search(
                 # A headword/reading match, not a definition match: it keeps
                 # the headword rule when rank_by_category picks its category.
                 entry["_head_match"] = True
-            entries = latin + entries
+            # A Chinese word with Latin letters in it (大house, word姐) goes after the rows ranked as
+            # definition matches (tiers 2-5) and before the reference matches and the unranked rest; the
+            # page sorts it the same way (latin_head, app.js tierSortKey). A headword written only in
+            # Latin letters ("cos") still comes first, as does everything on a search with no
+            # definition match (pinyin).
+            mixed = [entry for entry in latin if _CJK_IN_HEADWORD_RE.search(
+                (entry.get("simplified") or "") + (entry.get("traditional") or ""))]
+            for entry in mixed:
+                entry["latin_head"] = True
+            first = [entry for entry in latin if not entry.get("latin_head")]
+            at = 0
+            while at < len(entries) and entries[at].get("_relevance") and \
+                    relevance.tier_order(entries[at].get("tier", 6)) < relevance.tier_order(relevance.HEADWORD_TIER):
+                at += 1
+            entries = first + entries[:at] + mixed + entries[at:]
     return entries, pinyin_match
 
 

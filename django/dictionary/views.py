@@ -35,6 +35,8 @@ from django.views.decorators.http import require_POST, require_safe
 
 from yabai_search.overrides import NOTE_LABELS
 from yabai_search import db, services
+
+from . import google_auth
 from yabai_search.default_config import DEFAULTS, PAGE_SETTINGS, SETTINGS
 from yabai_site.middleware import client_ip
 
@@ -164,10 +166,21 @@ def _index_page(request, q="", page="", lang=SETTINGS["lang"], word_query="", ex
         except Exception:
             # The page still works without the embedded tier: app.js fetches it.
             initial_primary = None
+    # The signed-in Google account (no tokens; dictionary/google_auth.py). The server keeps no user data.
+    google = google_auth.page_info(request)
     account_name = ""
-    if request.user.is_authenticated:
-        account_name = request.user.get_username()
-        get_token(request)  # make sure the csrftoken cookie exists for fetch() calls
+    if google:
+        account_name = google["name"] or google["email"]
+        get_token(request)  # the csrftoken cookie, for the Log out form
+    # Retired with the password accounts (accounts/urls.py): the account's saved settings and word lists.
+    # account_data = None
+    # if request.user.is_authenticated:
+    #     account_name = request.user.get_username()
+    #     get_token(request)
+    #     from accounts.models import UserSettings
+    #
+    #     record = UserSettings.objects.filter(user=request.user).first()
+    #     account_data = record.data if record else {}
     context = {
         "asset_version": services.asset_version(),
         "static": services.static_paths(),
@@ -189,6 +202,8 @@ def _index_page(request, q="", page="", lang=SETTINGS["lang"], word_query="", ex
         "show_debug": True,
         "served_by": services.served_by(),
         "account_name": account_name,
+        "google": google,
+        "google_configured": google_auth.configured(),
     }
     return render(request, "index.html", context)
 

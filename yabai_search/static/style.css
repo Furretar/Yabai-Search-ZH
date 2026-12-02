@@ -2779,12 +2779,251 @@ html.theme-light .defs {
 }
 
 /* Details and Report entry share one right-aligned row. */
+/* The line under a whole result (below the dictionary chips): "Options" at the left edge of the
+   headword, then Details and Report entry. On wide screens it uses the entry's two columns (subgrid), so
+   Options sits under the headword column and Details where the definitions start. */
 .entry-actions {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin-top: .9rem;
+}
+
+.entry-links {
+    flex: 1;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: .75rem;
-    margin-top: .5rem;
+}
+
+/* Only Report entry (the Details page itself): it stays at the right end. */
+.entry-links > .report-link:only-child {
+    margin-left: auto;
+}
+
+@media (min-width: 900px) {
+    .entry > .entry-actions {
+        grid-column: 1 / -1;
+        display: grid;
+        grid-template-columns: subgrid;
+    }
+    .entry > .entry-actions > .entry-options {
+        grid-column: 1;
+    }
+    .entry > .entry-actions > .entry-links {
+        grid-column: 2;
+    }
+}
+
+/* "Options": hovering it (or tapping it) shows its menu just below. */
+.entry-options {
+    position: relative;
+    justify-self: start;
+    /* The same box as Details and Report entry (their font size and line height), so the three line up. */
+    display: inline-flex;
+    align-items: center;
+    font-size: .8rem;
+    line-height: 1.2;
+}
+
+.entry-options-menu {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    z-index: 20;
+    display: none;
+    min-width: max-content;
+    margin: 0;
+    /* The gap above is padding, so moving the pointer down onto the menu keeps the hover. */
+    padding: .35rem 0 0;
+}
+
+.entry-options:hover .entry-options-menu,
+.entry-options:focus-within .entry-options-menu,
+.entry-options.open .entry-options-menu {
+    display: block;
+}
+
+/* The menu is one panel: the word-list dropdown, Send to Anki and (signed out) the note, joined by dividers. */
+.entry-options-menu > * {
+    box-sizing: border-box;
+}
+
+.entry-options:hover .entry-options-menu > .entry-wordlist-select,
+.entry-options-menu > .entry-wordlist-select {
+    border-radius: .35rem .35rem 0 0;
+    box-shadow: none;
+}
+
+.entry-options-menu > .entry-anki-send,
+.entry-options-menu > .entry-wordlist-note {
+    margin-top: 0;
+    border-top: 0;
+    box-shadow: none;
+}
+
+.entry-options-menu > .entry-anki-send {
+    border-radius: 0;
+}
+
+/* Followed by the note, which draws the divider between them. */
+.entry-options-menu > .entry-anki-send:not(:last-child) {
+    border-bottom: 0;
+}
+
+/* The last item closes the panel with the rounded corners and the shadow. */
+.entry-options-menu > :last-child {
+    border-radius: 0 0 .35rem .35rem;
+    box-shadow: 0 .3rem .8rem rgba(0, 0, 0, .35);
+}
+
+.entry-options-menu > .entry-wordlist-select + .entry-wordlist-overlay + .entry-anki-send,
+.entry-options-menu > .entry-anki-send + .entry-wordlist-note {
+    border-top: 1px solid var(--options-divider);
+}
+
+/* "Add to Word List ▾": drawn like a select box, the default (and so far only) choice. */
+.entry-wordlist-select {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .6rem;
+    width: 100%;
+    min-width: 12rem;
+    padding: .4rem .55rem;
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+    background: var(--surface-bg);
+    box-shadow: 0 .3rem .8rem rgba(0, 0, 0, .35);
+    color: var(--control);
+    font: inherit;
+    font-size: .8rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+/* "Send to Anki" under the dropdown: the same box, with the connection dot at its right. */
+.entry-anki-send {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+    width: 100%;
+    margin-top: 0;
+    padding: .4rem .55rem;
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+    background: var(--surface-bg);
+    box-shadow: 0 .3rem .8rem rgba(0, 0, 0, .35);
+    color: var(--control);
+    font: inherit;
+    font-size: .8rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.entry-anki-send:hover,
+.entry-anki-send:focus-visible {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.entry-wordlist-select:hover,
+.entry-wordlist-select:focus-visible,
+.entry-wordlist-select[aria-expanded="true"] {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.entry-wordlist-arrow {
+    font-size: .7rem;
+    transition: transform 150ms ease;
+}
+
+.entry-wordlist-select[aria-expanded="true"] .entry-wordlist-arrow {
+    transform: rotate(180deg);
+}
+
+/* The lists, laid over the page right under the dropdown, each with its checkbox on the left. */
+.entry-wordlist-overlay {
+    position: absolute;
+    left: 0;
+    z-index: 21;
+    min-width: 12rem;
+    max-width: min(20rem, calc(100vw - 2rem));
+    max-height: 16rem;
+    overflow-y: auto;
+    margin-top: .25rem;
+    padding: .3rem 0;
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+    background: var(--surface-bg);
+    box-shadow: 0 .4rem 1rem rgba(0, 0, 0, .4);
+}
+
+.entry-wordlist-overlay[hidden] {
+    display: none;
+}
+
+.entry-wordlist-item {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .35rem .65rem;
+    color: var(--control);
+    font-size: .8rem;
+    cursor: pointer;
+}
+
+.entry-wordlist-item:hover {
+    color: var(--accent);
+}
+
+.entry-wordlist-item input {
+    flex: none;
+    width: .95rem;
+    height: .95rem;
+    margin: 0;
+    padding: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
+.entry-wordlist-empty {
+    margin: 0;
+    padding: .35rem .65rem;
+    color: var(--muted);
+    font-size: .8rem;
+}
+
+/* Signed out: the note is part of the dropdown's box, joined under it (one border, one shadow). */
+.entry-wordlist-note {
+    width: 100%;
+    margin: 0;
+    padding: .35rem .55rem .4rem;
+    border: 1px solid var(--border);
+    border-top: 1px solid var(--options-divider);
+    border-radius: 0 0 .35rem .35rem;
+    background: var(--surface-bg);
+    box-shadow: 0 .3rem .8rem rgba(0, 0, 0, .35);
+    color: var(--muted);
+    font-size: .72rem;
+    line-height: 1.35;
+    white-space: normal;
+}
+
+.entry-options-menu .entry-wordlist-select {
+    border-bottom: 0;
+}
+
+/* The menu's width is the dropdown's; the note wraps inside it. */
+.entry-options-menu.has-note {
+    width: 14rem;
+    min-width: 0;
+}
+
+.entry-options-menu.has-note .entry-wordlist-select {
+    min-width: 0;
 }
 
 /* Details and Report entry share one text style, whether rendered as an
@@ -3078,7 +3317,10 @@ html.theme-light .defs {
     background: none;
     color: var(--muted);
     cursor: pointer;
-    vertical-align: middle;
+    /* Centered on the characters, not on the small text around them: the button's bottom sits at the
+       headword's baseline (vertical-align: baseline on a box without text), raised by the height of a
+       CJK glyph's middle (0.38em of the headword) minus half the button. */
+    vertical-align: calc(var(--headword-size) * .5 - .8rem);
 }
 
 /* Hovering outlines the button; the speaker itself stays muted. */
@@ -3353,7 +3595,9 @@ footer {
 }
 
 .menu-dropdown.open {
-    max-height: 20rem;
+    /* Tall enough for every group open; a short screen scrolls the menu instead. */
+    max-height: calc(100vh - 4rem);
+    overflow-y: auto;
     opacity: 1;
     padding-top: .5rem;
     padding-bottom: .5rem;
@@ -3462,19 +3706,19 @@ footer {
 
 .menu-dropdown .theme-label {
     order: -1;
-    font-size: .75rem;
+    font-size: .85rem;
     color: var(--control);
 }
 
-/* Which machine answered: "Host laptop" or "Host tablet". */
+/* Which machine answered: "Host: laptop", the name right after the label. */
 .menu-host {
     display: flex;
-    justify-content: space-between;
-    gap: .5rem;
+    justify-content: flex-start;
+    gap: .35rem;
     margin-top: .45rem;
     padding: .5rem .25rem 0;
     border-top: 1px solid var(--options-divider);
-    font-size: .8rem;
+    font-size: .85rem;
     color: var(--control);
 }
 
@@ -3551,9 +3795,224 @@ footer {
     background: none;
     color: var(--accent);
     font: inherit;
-    font-size: .8rem;
+    font-size: .85rem;
     text-align: left;
     cursor: pointer;
+}
+
+/* Collapsible groups in the menu ("Lists", "Advanced"), drawn like the Search Options toggle: a centered
+   label with a ▸/▾ arrow over a divider, the body sliding open below. Every text in the menu is .85rem. */
+.menu-group {
+    margin-top: .45rem;
+    border-top: 1px solid var(--options-divider);
+}
+
+.menu-group-toggle {
+    display: block;
+    width: 100%;
+    padding: .45rem .25rem 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: .85rem;
+    line-height: 1.3;
+    text-align: center;
+    color: var(--control);
+    cursor: pointer;
+}
+
+.menu-group-toggle::before {
+    content: "▸ ";
+}
+
+.menu-group.open .menu-group-toggle::before {
+    content: "▾ ";
+}
+
+.menu-group-toggle:hover,
+.menu-group-toggle:focus-visible {
+    color: var(--accent);
+}
+
+.menu-group-body {
+    overflow: hidden;
+    max-height: 0;
+    transition: max-height 180ms ease;
+}
+
+.menu-group.open .menu-group-body {
+    max-height: 20rem;
+    overflow-y: auto;
+}
+
+/* The first row of a group sits right under its toggle, without a divider of its own. */
+.menu-group-body > :first-child {
+    border-top: 0;
+    margin-top: 0;
+}
+
+/* Word Lists in the menu: a row per list with its name and "N words" under it, a divider between rows,
+   and ⋯ on the right while the row is hovered. The row is a link to the list's page. */
+.menu-wordlists {
+    margin: .35rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.menu-wordlist {
+    display: flex;
+    align-items: center;
+    gap: .25rem;
+    padding: 0 .25rem;
+}
+
+.menu-wordlist + .menu-wordlist {
+    border-top: 1px solid var(--options-divider);
+}
+
+.menu-wordlist-link {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: .1rem;
+    padding: .45rem 0;
+    color: var(--control);
+    text-decoration: none;
+}
+
+.menu-wordlist-link:hover .menu-wordlist-name,
+.menu-wordlist-link:focus-visible .menu-wordlist-name {
+    color: var(--accent);
+}
+
+.menu-wordlist-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 1.05rem;
+    line-height: 1.25;
+}
+
+.menu-wordlist-count {
+    color: var(--muted);
+    font-size: .8rem;
+    line-height: 1.2;
+}
+
+.menu-wordlist-input {
+    min-width: 0;
+    padding: .1rem .35rem;
+    border: 1px solid var(--accent);
+    border-radius: .25rem;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 1.05rem;
+}
+
+/* ⋯ on every row: opens the Rename / Delete popup. */
+.menu-wordlist-more {
+    flex: none;
+    width: 1.6rem;
+    height: 1.6rem;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: .25rem;
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: 1.05rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.menu-wordlist-more:hover,
+.menu-wordlist.actions-open .menu-wordlist-more {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+/* The ⋯ popup ("Rename"), fixed to the screen under the button (app.js places it). */
+.wordlist-popup {
+    position: fixed;
+    z-index: 70;
+    padding: .25rem 0;
+    border: 1px solid var(--border);
+    border-radius: .35rem;
+    background: var(--surface-bg);
+    box-shadow: 0 .4rem 1rem rgba(0, 0, 0, .4);
+}
+
+.wordlist-popup button {
+    display: block;
+    width: 100%;
+    padding: .35rem .9rem;
+    border: 0;
+    background: none;
+    color: var(--control);
+    font: inherit;
+    font-size: .85rem;
+    text-align: left;
+    cursor: pointer;
+}
+
+.wordlist-popup button:hover,
+.wordlist-popup button:focus-visible {
+    color: var(--accent);
+}
+
+.wordlist-popup .wordlist-popup-delete {
+    color: var(--tone1);
+}
+
+.wordlist-popup .wordlist-popup-delete:hover,
+.wordlist-popup .wordlist-popup-delete:focus-visible {
+    color: var(--tone1);
+    text-decoration: underline;
+}
+
+/* The confirmation that replaces the popup's items. */
+.wordlist-popup-question {
+    max-width: 14rem;
+    margin: 0;
+    padding: .35rem .9rem .2rem;
+    color: var(--control);
+    font-size: .85rem;
+    overflow-wrap: anywhere;
+}
+
+.wordlist-popup-buttons {
+    display: flex;
+    justify-content: flex-end;
+}
+
+.wordlist-popup-buttons button {
+    width: auto;
+}
+
+.menu-wordlist-add-cell {
+    display: flex;
+    justify-content: center;
+    padding: .45rem 0 .2rem;
+}
+
+.dict-add-lang.menu-wordlist-add {
+    width: 1.8rem;
+    height: 1.8rem;
+    border-style: dashed;
+    font-size: 1.3rem;
+}
+
+/* "Download Debug Log": text first, its icon right after it, both on the left. The label's box is
+   trimmed to the letters (capital height to baseline), so centering it centers the visible text on the
+   row in every font, instead of the font's line box (its letters sat low in it). */
+.menu-item.menu-item-start {
+    justify-content: flex-start;
+}
+
+.menu-item.menu-item-start .menu-item-label {
+    text-box: trim-both cap alphabetic;
 }
 
 /* Underline only the label text, not the icons or the info bubble. A
@@ -4066,3 +4525,97 @@ img.ids-char {
     -webkit-user-drag: element;
 }
 
+
+/* Send to Anki: which list value goes in each field of the chosen note type. */
+.anki-fields-title {
+    margin: .75rem 0 .35rem;
+    font-size: .9rem;
+}
+
+.anki-fields {
+    display: grid;
+    gap: .4rem;
+}
+
+.anki-field {
+    display: grid;
+    grid-template-columns: minmax(6rem, 1fr) 2fr;
+    align-items: center;
+    gap: .6rem;
+    font-size: .85rem;
+}
+
+.anki-field span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#anki-options[hidden] {
+    display: none;
+}
+
+#anki-status {
+    white-space: normal;
+}
+
+/* Send to Anki's connection dot. */
+/* The item lays the text and the dot out as a row, so the dot sits on the text's middle line. */
+.wordlist-popup button.anki-send {
+    display: flex;
+    align-items: center;
+    gap: .4rem;
+}
+
+.anki-dot {
+    flex: none;
+    width: .4rem;
+    height: .4rem;
+    border-radius: 50%;
+    background: var(--muted);
+}
+
+.anki-dot[data-state="on"] {
+    background: #22c55e;
+}
+
+.anki-dot[data-state="off"] {
+    background: #ef4444;
+}
+
+#anki-status a {
+    color: var(--accent);
+}
+
+/* The last Send's result, at the left of Close and Send. A short flash in its colour answers every click:
+   green added, yellow nothing added (already in the deck), red refused. */
+.anki-result {
+    flex: 1;
+    min-width: 0;
+    margin-right: auto;
+    padding: .3rem .45rem;
+    border-radius: .3rem;
+    color: var(--control);
+    font-size: .8rem;
+    line-height: 1.35;
+    text-align: left;
+    white-space: pre-line; /* "Notes added: N" and "Notes skipped: N" on two lines */
+}
+
+.anki-result[data-kind="ok"] { --flash: #22c55e; color: #22c55e; }
+.anki-result[data-kind="none"] { --flash: var(--accent); color: var(--accent); }
+.anki-result[data-kind="error"] { --flash: #ef4444; color: #ef4444; }
+.anki-result[data-kind="busy"] { --flash: var(--muted); color: var(--muted); }
+
+.anki-result.flash {
+    animation: anki-flash 700ms ease-out;
+}
+
+@keyframes anki-flash {
+    0% { background: color-mix(in srgb, var(--flash, var(--accent)) 35%, transparent); }
+    100% { background: transparent; }
+}
+
+.anki-dialog .dialog-actions {
+    align-items: center;
+}

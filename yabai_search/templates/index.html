@@ -2,6 +2,16 @@
 <html lang="en">
 
 <head>
+    <!-- The signed-in Google account ({email, name, drive}) or null; word lists and settings sync with its
+         Google Drive when drive is true (app.js "Google Drive sync"). -->
+    <script>window.__google = {{ google | tojson }};</script>
+    {#
+    Retired with the password accounts (see app.js "Retired: account sync"): the account's saved settings and word
+    lists, written to local storage before any script read them.
+    {% if account_name %}
+    <script>window.__account = {{ {"name": account_name, "data": account_data or {}} | tojson }};(function(){try{var a=window.__account,d=a.data||{},s=d.settings,L="yabai-word-lists";if(s&&typeof s==="object"){for(var k in s){if(k.indexOf("yabai-")===0&&k!==L&&typeof s[k]==="string")localStorage.setItem(k,s[k])}}else{a.dirty=true}var local=[];try{local=JSON.parse(localStorage.getItem(L))||[]}catch(e){}if(Array.isArray(d.wordLists)){var ids={};d.wordLists.forEach(function(l){ids[l.id]=1});var extra=local.filter(function(l){return l&&l.id&&!ids[l.id]});localStorage.setItem(L,JSON.stringify(d.wordLists.concat(extra)));if(extra.length)a.dirty=true}else if(local.length){a.dirty=true}}catch(e){}})();</script>
+    {% endif %}
+    #}
     <script>try{document.documentElement.classList.add("no-anim");document.documentElement.style.setProperty("--theme-transition","0s");if(localStorage.getItem("yabai-theme")==="light")document.documentElement.classList.add("theme-light");try{if(new URLSearchParams(location.search).get("q"))document.documentElement.classList.add("initial-search-pending")}catch(e){}window.addEventListener("DOMContentLoaded",function(){document.documentElement.classList.remove("no-anim");document.documentElement.style.setProperty("--theme-transition","180ms")})}catch(e){}</script>
     <meta charset="utf-8">
     <!-- Data fingerprint + process start time: the frontend adds it to search
@@ -91,7 +101,7 @@
             <div class="menu-dropdown">
                 <div class="menu-account">
                     {% if account_name %}
-                    <form method="post" action="/accounts/logout/" class="menu-account-form">
+                    <form method="post" action="/auth/google/logout" class="menu-account-form">
                         {{ csrf_input }}
                         <button type="submit" class="menu-account-link">Log out</button>
                     </form>
@@ -123,17 +133,6 @@
                     </div>
                     <span class="theme-label">Theme</span>
                 </div>
-                <div class="menu-host" title="Which machine served this page">
-                    <span>Host:</span>
-                    <strong>{{ served_by }}</strong>
-                </div>
-                <!-- Filled in by hosts.js when the Worker is in front: which host
-                     answers this visitor's searches, and which one takes account writes. -->
-                <div class="menu-host" id="menu-hosts" hidden
-                    title="Local: answers your searches. Global: the only host that changes accounts.">
-                    <span>Local: <strong id="menu-local-host"></strong></span>
-                    <span>Global: <strong id="menu-global-host"></strong></span>
-                </div>
                 <!-- Auto Clipboard: search the clipboard contents on focus. -->
                 <label class="menu-item menu-switch" for="auto-clipboard-toggle">
                     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -151,25 +150,50 @@
                             class="dict-mode-help" role="tooltip">Automatically searches the contents of your clipboard.</span></span>
                     <input type="checkbox" id="auto-clipboard-toggle" role="switch">
                 </label>
-                {% if show_debug %}
-                <!-- Debug log download, available to every client. -->
-                <button type="button" id="download-log-button" class="menu-item"
-                    title="Download the current search state and any error stack as a .txt file.">
-                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                        <path d="M5 2.75h6.8l4.7 4.7V18a2.25 2.25 0 0 1-2.25 2.25H5A2.25 2.25 0 0 1 2.75 18V5A2.25 2.25 0 0 1 5 2.75Z"
-                            fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                        <path d="M11.8 2.75v4.2a.6.6 0 0 0 .6.6h4.1" fill="none"
-                            stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                        <path d="M5.2 8.2h3.6M5.2 11h2.8M5.2 13.8h2.1" fill="none"
-                            stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
-                        <ellipse cx="17" cy="17.2" rx="2.4" ry="2.9" fill="none"
-                            stroke="currentColor" stroke-width="1.3"/>
-                        <path d="M17 14.3v1M14.8 15.4l-1.4-1.1M19.2 15.4l1.4-1.1M14.6 17.2h-1.7M19.4 17.2h1.6M14.8 19l-1.4 1.1M19.2 19l1.4 1.1"
-                            fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-                    </svg>
-                    <span class="menu-item-label">Debug Log</span>
-                </button>
-                {% endif %}
+                <!-- Collapsible groups, like Search Options: several can be open on a computer, one at a
+                     time on a phone (app.js). The open/closed choice is remembered. -->
+                <div class="menu-group" data-group="lists">
+                    <button type="button" class="menu-group-toggle" aria-expanded="false"
+                        aria-controls="menu-group-lists">Word Lists</button>
+                    <!-- Filled by app.js (renderWordListsMenu): one row per list, then the "+" that makes a new one. -->
+                    <div id="menu-group-lists" class="menu-group-body"></div>
+                </div>
+                <div class="menu-group" data-group="advanced">
+                    <button type="button" class="menu-group-toggle" aria-expanded="false"
+                        aria-controls="menu-group-advanced">Advanced</button>
+                    <div id="menu-group-advanced" class="menu-group-body">
+                        <div class="menu-host" title="Which machine served this page">
+                            <span>Host:</span>
+                            <strong>{{ served_by }}</strong>
+                        </div>
+                        <!-- Filled in by hosts.js when the Worker is in front: which host
+                             answers this visitor's searches, and which one takes account writes. -->
+                        <div class="menu-host" id="menu-hosts" hidden
+                            title="Local: answers your searches. Global: the only host that changes accounts.">
+                            <span>Local: <strong id="menu-local-host"></strong></span>
+                            <span>Global: <strong id="menu-global-host"></strong></span>
+                        </div>
+                        {% if show_debug %}
+                        <!-- Debug log download, available to every client. -->
+                        <button type="button" id="download-log-button" class="menu-item menu-item-start"
+                            title="Download the current search state and any error stack as a .txt file.">
+                            <span class="menu-item-label">Download Debug Log</span>
+                            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <path d="M5 2.75h6.8l4.7 4.7V18a2.25 2.25 0 0 1-2.25 2.25H5A2.25 2.25 0 0 1 2.75 18V5A2.25 2.25 0 0 1 5 2.75Z"
+                                    fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                                <path d="M11.8 2.75v4.2a.6.6 0 0 0 .6.6h4.1" fill="none"
+                                    stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                                <path d="M5.2 8.2h3.6M5.2 11h2.8M5.2 13.8h2.1" fill="none"
+                                    stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                                <ellipse cx="17" cy="17.2" rx="2.4" ry="2.9" fill="none"
+                                    stroke="currentColor" stroke-width="1.3"/>
+                                <path d="M17 14.3v1M14.8 15.4l-1.4-1.1M19.2 15.4l1.4-1.1M14.6 17.2h-1.7M19.4 17.2h1.6M14.8 19l-1.4 1.1M19.2 19l1.4 1.1"
+                                    fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+                            </svg>
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
             </div>
         </div>
         <!-- Search bar and its options share one surface, so the expanded options
@@ -603,6 +627,29 @@
             <div class="dialog-actions">
                 <button value="cancel" class="dialog-cancel">Cancel</button>
                 <button value="delete" class="dialog-submit dialog-danger">Delete</button>
+            </div>
+        </form>
+    </dialog>
+    <!-- Send a word list to Anki through the AnkiConnect add-on (app.js openAnkiDialog). -->
+    <dialog id="anki-dialog" class="custom-dialog anki-dialog">
+        <form id="anki-form">
+            <h2>Send to Anki</h2>
+            <p id="anki-status" class="dialog-note"></p>
+            <div id="anki-options">
+                <label class="dialog-field">Deck
+                    <select id="anki-deck"></select>
+                </label>
+                <label class="dialog-field">Note type
+                    <select id="anki-model"></select>
+                </label>
+                <p class="anki-fields-title">Fields</p>
+                <div id="anki-fields" class="anki-fields"></div>
+            </div>
+            <div class="dialog-actions">
+                <!-- What the last Send did, left of the buttons (flashes on every send). -->
+                <span id="anki-result" class="anki-result" role="status"></span>
+                <button type="button" class="dialog-cancel" id="anki-cancel">Close</button>
+                <button type="submit" class="dialog-submit" id="anki-send">Send</button>
             </div>
         </form>
     </dialog>
