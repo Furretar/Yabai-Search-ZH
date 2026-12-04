@@ -29,7 +29,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path.insert(0, str(HERE / "lib"))
+sys.path.insert(0, str(HERE / "tools"))
 
 JS_TESTS = [
     HERE / "tools" / "test_hosts.mjs",

@@ -60,8 +60,16 @@ def _clone_entry(entry: dict, taiwan: bool) -> dict:
     return out
 
 
+def _merge_alternate_readings(target: dict, source: dict) -> None:
+    if source.get("alternate_readings"):
+        target["alternate_readings"] = list(dict.fromkeys(
+            (target.get("alternate_readings") or []) + source["alternate_readings"]
+        ))
+
+
 def _merge_entry(target: dict, addition: dict, taiwan: bool) -> None:
     """Add one entry's definitions, chips and forms to another (app.js)."""
+    _merge_alternate_readings(target, addition)
     traditional = addition.get("traditional") or ""
     if (
         not addition.get("main")
@@ -233,6 +241,7 @@ def _is_variant_of(row: dict, target: dict) -> bool:
 
 def _add_traditional_form(target: dict, row: dict) -> None:
     """List the row's spelling under the target's "Traditional forms" (its definitions are not added)."""
+    _merge_alternate_readings(target, row)
     traditional = row.get("traditional") or ""
     forms = target.setdefault("mergedForms", [])
     if traditional and not any(

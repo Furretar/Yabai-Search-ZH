@@ -42,9 +42,21 @@ def test_annotate_treats_ascii_and_fullwidth_punctuation_alike(client):
     assert len(ascii_tokens) == 1
     assert len(full_tokens) == 1
     assert ascii_tokens[0]["text"] == "君子一言，駟馬難追"
+    assert ascii_tokens[0]["original"] == "君子一言, 駟馬難追"
     assert full_tokens[0]["text"] == "君子一言，驷马难追"
+    assert "original" not in full_tokens[0]
     assert ascii_tokens[0]["entries"]
     assert full_tokens[0]["entries"]
+
+
+def test_annotation_original_text_keeps_multiple_tokens_and_punctuation(client):
+    text = "含義, 含义 ! 看書；看书"
+    response = client.post("/api/annotate", json={"text": text})
+    assert response.status_code == 200
+    tokens = response.json()["tokens"]
+    assert len(tokens) > 1
+    assert "".join(token.get("original", token["text"]) for token in tokens) == text
+    assert "".join(token["text"] for token in tokens) == "含義，含义！看書；看书"
 
 
 def test_search_treats_ascii_and_fullwidth_punctuation_alike(search):

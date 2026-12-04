@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write the Japanese AI dictionary (`ja.csv`) for every headword of every dictionary, with OpenCode's free models.
 
-How it works (AGENTS.md, "translation reference, ai dictionaries", has the rules the rows must follow):
+How it works (JAPANESE.md beside this script has the generation notes and rules):
 
 1. `--build` (done automatically on the first run) makes the work list: every simplified headword of the combined
    dictionaries (`main_readings.sqlite`, the same list the site uses, Wikipedia titles excluded), most frequent first.
@@ -19,8 +19,8 @@ for every tool: a non-interactive run cannot ask, so every tool call is refused 
 prompt. (Denying the tools instead removes them from the request, and the free service then refuses it.)
 
 Every model in MODELS makes its own complete dictionary, one after the other in each run (each until its own
-quota is gone). Files per model, in `data/ai-dictionaries/ja/<model name>/`: `work.sqlite` (the queue, every row,
-every model answer's token count) and `ja.csv` (exported after every run, frequency order); logs in `archives/logs/`.
+quota is gone). Queues and per-model exports live under `archives/ai-dictionaries/ja/`, logs under `archives/logs/`.
+The shared production export is `data/ai-dictionaries/ja/ja.csv`.
 
     python3 scripts/ai-dictionaries/translate_ja.py               # work until the quota runs out
     python3 scripts/ai-dictionaries/translate_ja.py --status      # progress, tokens, quota state
@@ -51,12 +51,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(ROOT / "scripts" / "tools"))
 from runlog import Log  # noqa: E402
 
 DICTS = ROOT / "data" / "dictionary-databases"
 GENERATED = ROOT / "data" / "generated-indexes-optimizations"
-JA_DIR = ROOT / "data" / "ai-dictionaries" / "ja"
+DEFAULT_WORK_DIR = ROOT / "archives" / "ai-dictionaries" / "ja"
+PRODUCTION_CSV = ROOT / "data" / "ai-dictionaries" / "ja" / "ja.csv"
+JA_DIR = DEFAULT_WORK_DIR
 STOP_FILE = JA_DIR / "STOP"  # `touch` it to end a run after the current batch
 ONLY_WORDS: list[str] = []  # --words: a benchmark works only on these (in this order), in --bench-dir
 
@@ -74,8 +76,7 @@ GO_MODELS = {"opencode-go/deepseek-v4.1-flash"}
 # Never run: replaced by the Go plan's copy of the same model (maintainer, 2026-11-26).
 SKIP_MODELS = {"opencode/deepseek-v4.1-flash-free", "opencode/beam-free"}
 # Models that continue another model's dictionary (same model, other provider): {model: folder}.
-# Since 2026-12-01 there is ONE dictionary, directly in data/ai-dictionaries/ja/ (ja.csv + work.sqlite; the per-model
-# folders were merged and deleted, maintainer's request). GLM, Codex and Claude all work on it; every word records
+# GLM, Codex and Claude share the production queue and export. Every word records
 # the model that wrote it (words.model, the 7th column of ja.csv). Any other model gets a folder of its own again.
 SAME_DICTIONARY = {"opencode-go/glm-5.3-flash": ".", "codex/gpt-6-luna": ".", "claude/haiku": "."}
 # Models run in "subagent mode" (maintainer, 2026-11-26: beam should use subagents as much as possible): one
@@ -99,12 +100,12 @@ def model_slug(model: str) -> str:
 
 
 def use_model(model: str) -> None:
-    """Point every per-model path at `model` (data/ai-dictionaries/ja/<model name>/)."""
+    """Select the model's work folder and the shared CSV only for production runs."""
     global MODEL, OUT_DIR, WORK_DB, CSV_PATH
     MODEL = model
     OUT_DIR = JA_DIR / model_slug(model)
     WORK_DB = OUT_DIR / "work.sqlite"
-    CSV_PATH = OUT_DIR / "ja.csv"
+    CSV_PATH = PRODUCTION_CSV if OUT_DIR == DEFAULT_WORK_DIR else OUT_DIR / "ja.csv"
 FIX_TIMEOUT = 600  # seconds for a fix call
 CALL_TIMEOUT = 900  # seconds for one opencode call; a hung call is killed and retried
 MAX_ATTEMPTS = 3  # a word whose batch failed this many times is set aside as "failed"
@@ -342,7 +343,7 @@ Row format, exactly six fields separated by "; " (semicolon + space), nothing el
   3. reading: Hanyu Pinyin with tone marks, lower case, no spaces: `qǐyè`, `dōngxi`, `nǚ'ér`. No tone numbers.
      A capitalised reading in a source is a name reading: write it in lower case.
   4. leave EMPTY (the program fills in the other readings)
-  5. definition: natural Japanese dictionary style, one short sentence (two at most), ending with "。".
+  5. definition: natural Japanese dictionary style, one short sentence (two at most). End each sentence with "。".
      Japanese only: no Latin letters, no pinyin, no Korean; Chinese words only when needed (a quoted pattern
      like 「～得～」 is fine). Say what the word does when it is a particle or bound form
      ("動作が結果に達したことを表す。"), never an empty placeholder like "（結果補語）～。".

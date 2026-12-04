@@ -1,0 +1,14 @@
+model                                  done fail  rows  wall  s/word  calls  hard-faults  in(k) out(k)  $/1000 words
+opencode-go/muse-spark-1.2-contributor   12    0    34   228     19      4            0     43     40      1.02
+opencode-go/muse-spark-1.3-contributor   12    0    34   267     22      4            0     43     40      1.03
+opencode-go/gpt-6-luna                   12    0    49    99      8      5            1      0     12      0.50
+opencode-go/claude-haiku-5-5             12    0    46   225     19      4            0     33     33      1.66
+opencode-go/qwen3.8-flash                12    0    45   502     42      6            7     33     25      1.39
+opencode-go/glm-5.3-flash                12    0    37   249     21      4            0     38     29      1.70
+opencode-go/hy3                          12    0    40   507     42      5            2     47     34      2.17
+opencode-go/minimax-m3.1-flash           12    0    49   736     61      5            2     47    101      5.64
+opencode-go/mimo-v2.6-flash              12    0    50  1585    132      6           11     59     31      1.41
+opencode-go/deepseek-v4.1-flash          12    0    41   540     45      4            0     38     54      3.18
+opencode-go/hy4-flash-free               12    0    42   297     25      5            6     46     61      0.00
+opencode-go/iceman-contributor-free      12    0    39   322     27      4            0     34     17      0.00
+opencode-go/hungerg-free                 12    0    54   633     53      4            0     39     79      0.00

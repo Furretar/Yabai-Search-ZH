@@ -8,12 +8,14 @@ deploy/run.sh). Defaults are the safe choice: DEBUG off, no built-in secret key.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 
 # The project root: this file is django/yabai_site/settings.py, so three levels up.
 BASE_DIR = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(BASE_DIR / "data"))  # accounts package
 
 
 def _env_bool(name: str, default: bool = False) -> bool:

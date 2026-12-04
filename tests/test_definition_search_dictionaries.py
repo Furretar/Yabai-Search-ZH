@@ -99,6 +99,35 @@ def test_cedict_match_is_a_main_result_when_cedict_is_selected(
     assert ranked[0]["match_anchors"] == ["cedict"]
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_wiktionary_gloss_keeps_its_source_after_spelling_conversion(monkeypatch, tmp_path, legacy):
+    wiktionary = tmp_path / "wiktionary.sqlite"
+    with sqlite3.connect(wiktionary) as connection:
+        connection.execute("CREATE TABLE wiktionary (word TEXT, gloss TEXT)")
+        connection.execute("INSERT INTO wiktionary VALUES ('貫眾', 'intestinal medicine')")
+    index = tmp_path / "source_gloss.sqlite"
+    with sqlite3.connect(index) as connection:
+        connection.execute("CREATE VIRTUAL TABLE source_gloss_fts USING fts5(word, gloss, tokenize='trigram')")
+        connection.execute("INSERT INTO source_gloss_fts VALUES ('贯众', 'intestinal medicine')")
+    monkeypatch.setattr(db, "WIKTIONARY_DB_PATH", wiktionary)
+    monkeypatch.setattr(db, "SOURCE_GLOSS_DB_PATH", index)
+    monkeypatch.setattr(db, "_source_gloss_version_ok", lambda: True)
+    monkeypatch.setattr(db, "_has_wiktionary_fts", lambda: False)
+    monkeypatch.setattr(db, "_cedict_heads", lambda: set())
+    monkeypatch.setenv("YABAI_GLOSS_LEGACY", "1" if legacy else "0")
+    monkeypatch.setattr(db, "_SOURCE_QUERIES", [{"anchor": "wiktionary", "database": wiktionary}])
+    # A Japanese dictionary defines the display spelling, but its text did not match.
+    monkeypatch.setattr(db, "_definition_flags", lambda entries, words, selected: ([True], [True]))
+
+    row, = db._source_gloss_entries("test")
+    assert row["traditional"] == ("貫眾" if legacy else "貫衆")
+    japanese, = rank([row.copy()], {"jpwiktionary", "ja_ai"}, "test", taiwan=False)
+    english, = rank([row.copy()], {"wiktionary"}, "test", taiwan=False)
+
+    assert (japanese["category"], japanese["match_anchors"]) == (2, ["wiktionary"])
+    assert (english["category"], english["match_anchors"]) == (1, ["wiktionary"])
+
+
 def test_relevance_order_is_kept_inside_a_category(moe_lists_every_headword):
     """The category sort is stable: the search's own order holds within it."""
     rows = [cedict_row("丙"), cedict_row("甲", "a word"), cedict_row("乙")]
@@ -232,14 +261,17 @@ def test_api_taiwan_definition_search_lists_everything_under_other(
     definition_rows = [row for row in data["results"] if row.get("match_anchors")]
     assert definition_rows
     assert {row["category"] for row in definition_rows} == {2}
-    assert all("cedict" in row["match_anchors"] for row in definition_rows)
+    assert any("cedict" in row["match_anchors"] for row in definition_rows)
 
     main = search("vocabulary", lang="EN", dicts="cedict")
     # Definition matches in the selected dictionary are main results; headword
     # matches or unverifiable rows may also appear (category 1 or 2).
     main_defs = [row for row in main["results"] if row.get("match_anchors")]
     assert main_defs
-    assert {row["category"] for row in main_defs} == {1}
+    assert all(
+        row["category"] == (1 if "cedict" in row["match_anchors"] else 2)
+        for row in main_defs
+    )
 
 
 # --- compact mode (custom dictionaries off) -------------------------------

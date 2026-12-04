@@ -3,11 +3,12 @@
 
     python3 scripts/download-dictionaries/import_baidu.py
 
-Reads  data/dl-base-dictionaries/baidu.sqlite   the base database: every Baidu answer exactly as scraped (table `raw`,
+Reads  the standalone scraper output when present, otherwise the archived base tables in baidu_clean.sqlite.
+       The base contains every Baidu answer exactly as scraped (table `raw`,
                                                 zlib-compressed JSON) and every character page (`zici_raw`). It is built
                                                 by ~/.links/projects/baidu-scraper/scripts/import_baidu.py, which gets the
                                                 answers from the scrape; the scrape and this conversion are separate.
-Writes data/dictionary-databases/baidu/baidu_clean.sqlite   plain-text tables, no empty results, no compressed blobs
+Writes data/dictionary-databases/baidu/baidu_clean.sqlite   plain-text tables plus archived `base_*` tables
        data/dictionary-databases/baidu/baidu_clean.csv      one row per word, flattened for checking by eye
 and then rebuilds the derived indexes (scripts/regenerate_everything.py), like every importer.
 
@@ -49,9 +50,47 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_SRC = ROOT / "data" / "dl-base-dictionaries" / "baidu.sqlite"
 DEFAULT_DB = ROOT / "data" / "dictionary-databases" / "baidu" / "baidu_clean.sqlite"
 DEFAULT_CSV = ROOT / "data" / "dictionary-databases" / "baidu" / "baidu_clean.csv"
+STANDALONE_BASE = ROOT / "data" / "dl-base-dictionaries" / "baidu.sqlite"
+DEFAULT_SRC = STANDALONE_BASE if STANDALONE_BASE.is_file() else DEFAULT_DB
+
+BASE_TABLES = ("raw", "zici_raw", "headwords", "senses", "extras", "classifiers", "meta")
+
+
+def base_prefix(connection: sqlite3.Connection, schema: str = "main") -> str:
+    """Identify the source names in standalone and merged Baidu databases."""
+    has_archive = connection.execute(
+        f"SELECT 1 FROM {schema}.sqlite_schema WHERE type='table' AND name='base_raw'"
+    ).fetchone()
+    return "base_" if has_archive else ""
+
+
+def copy_base_tables(output: sqlite3.Connection, source: Path) -> None:
+    """Preserve the scraper's rows and schema under names separate from the site's tables."""
+    output.execute("ATTACH DATABASE ? AS baidu_base", (source.resolve().as_uri() + "?mode=ro",))
+    prefix = base_prefix(output, "baidu_base")
+    tables = dict(output.execute(
+        "SELECT name, sql FROM baidu_base.sqlite_schema WHERE type='table'"
+    ))
+    if prefix + "raw" not in tables:
+        raise ValueError(f"{source}: Baidu base data missing")
+    with output:
+        for name in BASE_TABLES:
+            origin = prefix + name
+            schema = tables.get(origin)
+            if schema is None:
+                continue
+            target = "base_" + name
+            fields = ", ".join('"' + row[1].replace('"', '""') + '"' for row in output.execute(
+                f"PRAGMA baidu_base.table_info('{origin}')"
+            ))
+            output.execute(f"CREATE TABLE {target} {schema[schema.index('('):]}")
+            output.execute(f"INSERT INTO {target} (rowid, {fields}) SELECT rowid, {fields} FROM baidu_base.{origin}")
+        for name in ("senses", "extras"):
+            if prefix + name in tables:
+                output.execute(f"CREATE INDEX base_{name}_word ON base_{name}(word)")
+    output.execute("DETACH DATABASE baidu_base")
 
 _TAG = re.compile(r"<[^>]+>")
 _SPACE = re.compile(r"\s+")
@@ -450,14 +489,17 @@ def add_old_definitions(src: sqlite3.Connection, out: sqlite3.Connection, out_cs
     browser answers did not define). A word with a definition from its own answer is never touched. A word the browser
     scrape called empty ("no entry", "no content") but the older scrape defined becomes a word again.
     """
-    if src.execute("SELECT 1 FROM sqlite_master WHERE name = 'senses'").fetchone() is None:
+    prefix = base_prefix(src)
+    if src.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (prefix + "senses",)).fetchone() is None:
         return 0
     old: dict[str, list[str]] = {}
     # A character with a page of its own gets its definitions from that page, never from the older text: the base
     # database's `senses` hold that page's classical definitions too, which are not shown.
-    paged = {w for (w,) in src.execute("SELECT word FROM zici_raw")} if src.execute(
-        "SELECT 1 FROM sqlite_master WHERE name = 'zici_raw'").fetchone() else set()
-    for word, _position, text in src.execute("SELECT word, position, text FROM senses ORDER BY word, position"):
+    paged = {w for (w,) in src.execute(f"SELECT word FROM {prefix}zici_raw")} if src.execute(
+        "SELECT 1 FROM sqlite_master WHERE name = ?", (prefix + "zici_raw",)).fetchone() else set()
+    for word, _position, text in src.execute(
+        f"SELECT word, position, text FROM {prefix}senses ORDER BY word, position"
+    ):
         if word not in have_text and word not in paged and _CJK.search(word) and text and text.strip():
             old.setdefault(word, []).append(text.strip())
     if not old:
@@ -492,12 +534,13 @@ def add_empty_headwords(src: sqlite3.Connection, out: sqlite3.Connection, stats:
     has_definition = 0 and layout "headword": the site lists it (a Baidu chip) but it has no senses. Pinyin-only
     strings are not in `headwords`, so none come in.
     """
-    if src.execute("SELECT 1 FROM sqlite_master WHERE name = 'headwords'").fetchone() is None:
+    prefix = base_prefix(src)
+    if src.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (prefix + "headwords",)).fetchone() is None:
         return
     known = {w for (w,) in out.execute("SELECT word FROM words")}
     rows = [
         (word, "", "headword", "", "", "", "", 0, 0, "")
-        for (word,) in src.execute("SELECT word FROM headwords")
+        for (word,) in src.execute(f"SELECT word FROM {prefix}headwords")
         if word not in known and _CJK.search(word)
     ]
     out.executemany("INSERT INTO words VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
@@ -508,14 +551,15 @@ def add_empty_headwords(src: sqlite3.Connection, out: sqlite3.Connection, stats:
 def build(src_path: Path, out_db: Path, out_csv: Path, quiet: bool = False) -> tuple[dict[str, int], list[tuple]]:
     """Clean the base database. Returns (statistics, empty words as (word, reason, layout, checked))."""
     t0 = time.time()
-    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=120)
-    total = src.execute("SELECT count(*) FROM raw").fetchone()[0]
-    has_zici = src.execute("SELECT 1 FROM sqlite_master WHERE name = 'zici_raw'").fetchone() is not None
+    src = sqlite3.connect(src_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=120)
+    prefix = base_prefix(src)
+    total = src.execute(f"SELECT count(*) FROM {prefix}raw").fetchone()[0]
+    has_zici = src.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (prefix + "zici_raw",)).fetchone() is not None
     tmp = out_db.with_suffix(".sqlite.tmp")
     for path in (tmp, out_csv):
         path.unlink(missing_ok=True)
     out_db.parent.mkdir(parents=True, exist_ok=True)
-    out = sqlite3.connect(tmp)
+    out = sqlite3.connect(tmp, uri=True)
     out.executescript(SCHEMA)
     empties: list[tuple] = []
     stats: dict[str, int] = {}
@@ -538,7 +582,7 @@ def build(src_path: Path, out_db: Path, out_csv: Path, quiet: bool = False) -> t
     have_text: set[str] = set()      # words that got a definition from their Baidu answer
     zici: dict[str, tuple[str, str, bytes]] = {}
     if has_zici:
-        for word, kind, fetched, body in src.execute("SELECT word, kind, fetched, body FROM zici_raw"):
+        for word, kind, fetched, body in src.execute(f"SELECT word, kind, fetched, body FROM {prefix}zici_raw"):
             zici[word] = (kind, fetched, body)
     if not quiet:
         print(f"{total:,} answers, {len(zici):,} character pages", flush=True)
@@ -594,7 +638,9 @@ def build(src_path: Path, out_db: Path, out_csv: Path, quiet: bool = False) -> t
                 if not quiet:
                     print(f"{done:,} of {total:,} answers, {time.time() - t0:.0f} s", flush=True)
 
-        for word, status, fetched, body in src.execute("SELECT word, status, fetched, body FROM raw ORDER BY word"):
+        for word, status, fetched, body in src.execute(
+            f"SELECT word, status, fetched, body FROM {prefix}raw ORDER BY word"
+        ):
             done += 1
             if status == "miss":     # the older (VPN) scraper found nothing: an empty result too
                 empties.append((word, "no entry (old cache)", "", fetched))
@@ -663,6 +709,7 @@ def build(src_path: Path, out_db: Path, out_csv: Path, quiet: bool = False) -> t
                     + [("n_" + k.replace(" ", "_"), str(v)) for k, v in stats.items()])
     out.commit()
     out.execute("VACUUM")
+    copy_base_tables(out, src_path)
     out.close()
     src.close()
     tmp.replace(out_db)

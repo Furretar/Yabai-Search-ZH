@@ -129,7 +129,7 @@ def derive_taiwan(
     for char, syllable in zip(chars, syllables):
         entry = TAIWAN_CHAR_READINGS.get(char)
         if entry and to_toneless(syllable) == to_toneless(entry[0]):
-            result.append(entry[1])
+            result.append(numeric_to_marked(entry[1]))
             changed = True
         else:
             result.append(syllable)

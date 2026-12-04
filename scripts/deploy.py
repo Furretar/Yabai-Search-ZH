@@ -38,7 +38,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path.insert(0, str(HERE / "lib"))
+sys.path.insert(0, str(HERE / "tools"))
 
 
 def git(*args: str) -> str:
@@ -198,6 +198,7 @@ def main() -> int:
                 ([str(p) for p in sorted(dicts.glob("*.sqlite"))], laptop / "data" / "dictionary-databases"),
                 ([str(dicts / "moe-taiwan" / "moe.sqlite")], laptop / "data" / "dictionary-databases" / "moe-taiwan"),
                 ([str(dicts / "baidu" / "baidu_clean.sqlite")], laptop / "data" / "dictionary-databases" / "baidu"),
+                ([str(p) for p in (data / "ai-dictionaries" / "ja").glob("ja_ai.sqlite")], laptop / "data" / "ai-dictionaries" / "ja"),
                 ([str(p) for p in (data / "dl-base-dictionaries" / "cedict_userdict.txt", data / "dl-base-dictionaries" / "cedict_userdict.version") if p.exists()], laptop / "data" / "dl-base-dictionaries"),
                 ([str(p) for p in sorted(gen.glob("*.sqlite"))] + [str(gen / "segmenter.pickle")], laptop / "data" / "generated-indexes-optimizations"),
             ]
@@ -214,7 +215,7 @@ def main() -> int:
                     log.close(code)
                     return code
         log.step("6/7 laptop clone: pull, restart, health check")
-        code = run_or_show(["bash", str(laptop / "deploy" / "update.sh"), "laptop"], "update.sh", cwd=laptop)
+        code = run_or_show(["bash", str(ROOT / "deploy" / "update.sh"), "laptop", str(laptop)], "update.sh", cwd=laptop)
         if code:
             log.error("the update failed (update.sh goes back to the old version when the new one is unhealthy)")
             log.close(code)

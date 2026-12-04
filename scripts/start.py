@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Start the website on this computer, with a detailed log of everything it does.
 
-    python3 scripts/start.py                       # role "dev": http://127.0.0.1:8001 (needs the port free)
+    python3 scripts/start.py                       # restart local website services and check the dev app
     python3 scripts/start.py --port 8002           # another port, for example next to the running dev service
-    python3 scripts/start.py --role laptop         # serve as another host's role (port 8000, origin-secret gate)
+    python3 scripts/start.py --role laptop         # start or restart the laptop app, then check port 8000
+    python3 scripts/start.py --foreground          # start a standalone app on a free port
     python3 scripts/start.py --debug               # gunicorn debug logging and an access log line per request
     python3 scripts/start.py --regenerate          # bring stale generated files up to date first
     python3 scripts/start.py --no-check            # skip the generated-files check
 
-It prepares and then runs deploy/run.sh, the same launcher the systemd units use (one place decides the
-gunicorn settings, the accounts replication and the migrations). In order:
+It uses the installed systemd user services by default. Foreground runs use deploy/run.sh, the same
+launcher that the app services use. In order:
   1. preflight: environment, deploy/env.local (key names only, never values), the data files, whether
-     the generated files are current, whether the port is free (and what holds it when it is not);
-  2. starts the server and logs every line it prints;
+     the generated files are current, and whether a foreground run has a free port;
+  2. restarts the running website and tunnel services and starts the requested app, or runs a foreground app;
   3. waits for /__ping, then sends one real search to show it answers, and prints the addresses.
-Ctrl-C stops the server and everything it started. Every line is also in archives/logs/start-<time>.log.
+Ctrl-C stops a foreground server and everything it started. Every line is also in archives/logs/start-<time>.log.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -35,7 +35,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path.insert(0, str(HERE / "lib"))
+sys.path.insert(0, str(HERE / "tools"))
 
 DATA = ROOT / "data"
 REQUIRED_DATA = [
@@ -80,6 +80,32 @@ def who_holds(port: int) -> str:
     return text
 
 
+def website_units(role: str) -> list[str]:
+    """Return the installed app and any running local Yabai web services for one restart."""
+    requested = f"yabai-app@{role}.service"
+    command = ["systemctl", "--user"]
+    try:
+        state = subprocess.run(
+            [*command, "show", requested, "--property=LoadState", "--value"],
+            capture_output=True, text=True, timeout=5, check=True,
+        )
+        if state.stdout.strip() != "loaded":
+            return []
+        services = subprocess.run(
+            [*command, "list-units", "--all", "--plain", "--full", "--no-legend",
+             "yabai-app@*.service", "yabai-tunnel@*.service"],
+            capture_output=True, text=True, timeout=5, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    units = {requested}
+    for line in services.stdout.splitlines():
+        fields = line.split(maxsplit=3)
+        if len(fields) >= 3 and fields[2] in {"active", "activating", "reloading", "refreshing"}:
+            units.add(fields[0])
+    return sorted(units)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--role", default="dev", help="deploy/run.sh role: dev (default), laptop, tablet, ... (names the host)")
@@ -87,6 +113,7 @@ def main() -> int:
     parser.add_argument("--bind", help="bind address (default 127.0.0.1; 0.0.0.0 reaches it over the LAN)")
     parser.add_argument("--threads", type=int, help="gunicorn threads (default 8)")
     parser.add_argument("--debug", action="store_true", help="gunicorn debug logging and an access log")
+    parser.add_argument("--foreground", action="store_true", help="run a separate app without restarting systemd services")
     parser.add_argument("--regenerate", action="store_true", help="run regenerate_everything.py first")
     parser.add_argument("--no-check", action="store_true", help="skip the generated-files check")
     parser.add_argument("--no-sample", action="store_true", help="do not send the sample search after startup")
@@ -150,16 +177,18 @@ def main() -> int:
         else:
             log.ok("every required generated file is current")
 
-    probe = socket.socket()
-    probe.settimeout(1)
-    busy = probe.connect_ex(("127.0.0.1", port)) == 0
-    probe.close()
-    if busy:
-        log.error(f"port {port} is already in use by {who_holds(port)}")
-        log.error("nothing was started or stopped. Use --port <free port> to run next to it.")
-        log.close(3)
-        return 3
-    log.ok(f"port {port} is free")
+    foreground = args.foreground or any((args.port, args.bind, args.threads, args.debug))
+    units = [] if foreground else website_units(args.role)
+    if not units:
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            busy = probe.connect_ex(("127.0.0.1", port)) == 0
+        if busy:
+            log.error(f"port {port} is already in use by {who_holds(port)}")
+            log.error("Use --port <free port> to run a separate foreground app.")
+            log.close(3)
+            return 3
+        log.ok(f"port {port} is free")
 
     # ---- 2. start -----------------------------------------------------------------------------
     log.step("2/3 starting the server")
@@ -172,7 +201,6 @@ def main() -> int:
         env["DJANGO_LOG_LEVEL"] = "DEBUG"
     else:
         env["GUNICORN_CMD_ARGS"] = "--access-logfile - --error-logfile -"
-    log.kv("environment added", ", ".join(f"{k}={v}" for k, v in env.items()))
 
     ready = threading.Event()
     stop = threading.Event()
@@ -212,8 +240,19 @@ def main() -> int:
             log.kv("open", f"http://127.0.0.1:{port}/")
             if bind not in ("127.0.0.1", "localhost"):
                 log.kv("also on", f"http://{socket.gethostname()}:{port}/")
-            log.info("running; press Ctrl-C to stop")
+            if not units:
+                log.info("running; press Ctrl-C to stop")
 
+    if units:
+        log.kv("restarting", ", ".join(units))
+        code, _ = log.run(["systemctl", "--user", "restart", *units], prefix="systemd")
+        if code == 0:
+            watcher()
+            code = 0 if ready.is_set() else 4
+        log.close(code)
+        return code
+
+    log.kv("environment added", ", ".join(f"{k}={v}" for k, v in env.items()))
     thread = threading.Thread(target=watcher, daemon=True)
     thread.start()
     try:

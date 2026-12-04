@@ -19,7 +19,7 @@ from pathlib import Path
 
 from opencc import OpenCC
 
-from yabai_search.debug import perf as pd
+from scripts.debug import perf as pd
 from yabai_search import relevance
 from yabai_search import gen_taiwan_readings
 from yabai_search.overrides import (
@@ -226,8 +226,7 @@ DATA_DIR = Path(
 # dictionaries stay easy to find. YABAI_DATA_DIR moves the whole tree.
 GENERATED_DIR = DATA_DIR / "generated-indexes-optimizations"
 
-# Every dictionary's database lives in data/dictionary-databases/. A dictionary that is only a database file is
-# that file; one with more (raw downloads, glyph pictures, exports) has its own folder there.
+# Most dictionaries live in data/dictionary-databases/. The AI Japanese DB lives beside its CSV.
 DICTIONARIES_DIR = DATA_DIR / "dictionary-databases"
 
 # Path to the generated CEDICT database: <project root>/data/dictionary-databases/cedict.sqlite.
@@ -249,6 +248,7 @@ MOE_REVISED_DB_PATH = MOE_DB_PATH
 TAIWAN_DB_PATH = GENERATED_DIR / "taiwan_readings.sqlite"
 # The fixed main-reading lists (scripts/generate-indexes-optimizations/build_main_readings.py).
 MAIN_READINGS_DB_PATH = GENERATED_DIR / "main_readings.sqlite"
+ALTERNATE_READINGS_DB_PATH = GENERATED_DIR / "alternate_readings.sqlite"
 # Frequency rank and HSK level of every word form (scripts/generate-indexes-optimizations/build_headwords.py).
 HEADWORDS_DB_PATH = GENERATED_DIR / "headwords.sqlite"
 # The unified backbone: CEDICT's tables plus one `entries` row per (word, reading) of every other dictionary's words
@@ -274,7 +274,8 @@ JPWIKTIONARY_DB_PATH = DICTIONARIES_DIR / "jpwiktionary.sqlite"
 
 # The AI-generated Japanese dictionary ("日本語 (AI生成)"), built from data/ai-dictionaries/ja/.../ja.csv by
 # scripts/download-dictionaries/import_ja_ai.py (made by scripts/ai-dictionaries/translate_ja.py).
-JA_AI_DB_PATH = DICTIONARIES_DIR / "ja_ai.sqlite"
+JA_AI_DB_PATH = DATA_DIR / "ai-dictionaries" / "ja" / "ja_ai.sqlite"
+_LEGACY_JA_AI_DB_PATH = DICTIONARIES_DIR / JA_AI_DB_PATH.name
 
 # The clean Baidu Hanyu database, converted from the base database (data/dl-base-dictionaries/baidu.sqlite, built from
 # the scrape by ~/.links/projects/baidu-scraper/scripts/import_baidu.py) by scripts/download-dictionaries/import_baidu.py.
@@ -912,7 +913,11 @@ _SOURCE_QUERIES = [
         "label": "日本語 (AI生成)",
         "anchor": "ja_ai",
         "lang": "japanese",
-        "database": JA_AI_DB_PATH,
+        "database": (
+            _LEGACY_JA_AI_DB_PATH
+            if not JA_AI_DB_PATH.is_file() and _LEGACY_JA_AI_DB_PATH.is_file()
+            else JA_AI_DB_PATH
+        ),
         "sql": "SELECT word FROM headwords WHERE word IN ({ph})",
         "like_sql": "SELECT DISTINCT word FROM headwords "
                     "WHERE word LIKE ? ESCAPE '\\' ORDER BY word",
@@ -955,9 +960,6 @@ _SOURCE_QUERIES = [
 #   matches_row_text  True when a definition search is matched on the row's own text, not by a query of its senses
 #   variant_sense_sql SQL ({ph} = the words) for glosses it stores under another spelling of the same word
 #   supplies_forms    True when it supplies the variant forms ("Other forms") a result lists
-#   supplies_notes    True when it supplies the pronunciation notes ("Taiwan pr.", "also pr.") a result shows
-#   supplies_readings True when it supplies the other readings of a word (entry["wiktionary_readings"]), shown as
-#                     "Also pronounced" notes after its block
 #   shared_groups     True when its blocks for several spellings of one word merge into one block of readings
 #   gram_texts        name of its definition-text index in gram_words.sqlite (quoted-phrase search)
 #   english_text      True when its definitions feed the "search the English word" list (english_words.sqlite)
@@ -968,7 +970,7 @@ _SOURCE_QUERIES = [
 _SOURCE_TRAITS: dict[str, dict] = {
     "cedict": {
         "order": 0, "english_text": True,
-        "supplies_forms": True, "supplies_notes": True, "shared_groups": True,
+        "supplies_forms": True, "shared_groups": True,
         "backbone": True, "clean_english": True, "reading_filtered": True, "matches_row_text": True,
         "lookup_url": "https://cc-cedict.org/editor/editor.php?handler=QueryDictionary&querydictionary_search=",
         "sense_style": "labels",
@@ -977,7 +979,6 @@ _SOURCE_TRAITS: dict[str, dict] = {
         "order": 1, "head_grams": "wikt_head", "gram_texts": "wikt_gloss", "definition_grams": True,
         "english_text": True, "source_gloss": True, "fts": "_has_wiktionary_fts",
         "lookup_url": "https://en.wiktionary.org/wiki/", "sense_style": "labels", "sense_classifier": True,
-        "supplies_readings": True,
         # Wiktionary can store a gloss on a different traditional spelling of the same simplified word
         # (e.g. 寧為 vs 寧爲); these rows attach it under the simplified key too.
         "variant_sense_sql": (
@@ -1317,6 +1318,7 @@ def data_version() -> str:
     paths.extend(
         [
             TAIWAN_DB_PATH,
+            ALTERNATE_READINGS_DB_PATH,
             ENTRIES_DB_PATH,
             FREQ_DB_PATH,
             HSK_DB_PATH,
@@ -1752,7 +1754,7 @@ def dictionaries() -> list[dict]:
             item["sense_style"] = source["sense_style"]
         if source.get("sense_classifier"):
             item["sense_classifier"] = True
-        for capability in ("supplies_forms", "supplies_notes", "supplies_readings", "shared_groups"):
+        for capability in ("supplies_forms", "shared_groups"):
             if source.get(capability):
                 item[capability] = True
         items.append(item)
@@ -3668,76 +3670,59 @@ def _attach_source_pinyin(entries: list[dict]) -> list[dict]:
     return entries
 
 
-def _wiktionary_key(pinyin: str) -> str:
-    """A reading key that ignores syllable spacing: "xiāng r" / "xiāngr" and "O K jìng" / "OK jìng" are one reading.
-
-    The neutral tone 5 is dropped too, because a run split differently ("O K" or "OK") gets it once or twice.
-    """
+def _alternate_reading_key(pinyin: str) -> str:
+    """Compare tones while ignoring syllable spacing and neutral tone digits."""
     return reading_key(pinyin).replace(" ", "").replace("5", "")
 
 
-def _attach_wiktionary_readings(entries: list[dict]) -> list[dict]:
-    """Set entry["wiktionary_readings"]: the other Mandarin readings Wiktionary lists for the word.
+def alternate_readings_signature() -> str:
+    import inspect
 
-    The page shows them as "Also pronounced" notes under the Wiktionary block. A reading is left out when it is the
-    one shown on the row, or the reading of a CC-CEDICT entry for the same word (that reading has its own row, e.g.
-    行 háng / xíng). One batch query per database.
-    """
-    words = sorted({entry[key] for entry in entries for key in ("traditional", "simplified") if entry.get(key)})
-    if not words or not WIKTIONARY_DB_PATH.exists():
-        return entries
-    placeholders = ",".join("?" * len(words))
-    listed: dict[str, list[str]] = {}
-    connection = _connect(WIKTIONARY_DB_PATH)
+    builder = Path(__file__).resolve().parents[1] / "scripts" / "generate-indexes-optimizations" / "build_alternate_readings.py"
+    parts = [_file_change_stamp(path) for path in (DB_PATH, WIKTIONARY_DB_PATH, MOE_DB_PATH)]
+    parts.append(inspect.getsource(reading_key))
+    parts.append(inspect.getsource(_alternate_reading_key))
+    parts.append(Path(__file__).with_name("pinyin.py").read_text(encoding="utf-8"))
+    if builder.is_file():
+        parts.append(builder.read_text(encoding="utf-8"))
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _alternate_readings_ok() -> bool:
+    if not ALTERNATE_READINGS_DB_PATH.is_file():
+        return False
+    connection = _connect(ALTERNATE_READINGS_DB_PATH)
     try:
-        rows = connection.execute(
-            "SELECT word, COALESCE(NULLIF(pinyin_spaced, ''), pinyin) FROM readings "
-            f"WHERE word IN ({placeholders}) AND kind = 'mandarin' AND pinyin <> '' ORDER BY id",
-            words,
-        ).fetchall()
+        row = connection.execute("SELECT value FROM meta WHERE key = 'signature'").fetchone()
+    except sqlite3.Error:
+        return False
     finally:
         connection.close()
-    for word, pinyin in rows:
-        values = listed.setdefault(word, [])
-        if pinyin not in values:
-            values.append(pinyin)
-    if not listed:
-        return entries
-    cedict: dict[str, set[str]] = {}
-    if DB_PATH.exists():
-        connection = _connect(DB_PATH)
-        try:
-            for traditional, simplified, pinyin in connection.execute(
-                "SELECT traditional, simplified, pinyin FROM entries "
-                f"WHERE traditional IN ({placeholders}) OR simplified IN ({placeholders})",
-                words + words,
+    return bool(row and row[0] == alternate_readings_signature())
+
+
+def _attach_alternate_readings(entries: list[dict]) -> None:
+    """Read the precomputed, dictionary-independent alternate pronunciations in batches."""
+    words = sorted({entry[key] for entry in entries for key in ("traditional", "simplified") if entry.get(key)})
+    if not words or not _alternate_readings_ok():
+        return
+    by_word: dict[str, list[str]] = defaultdict(list)
+    connection = _connect(ALTERNATE_READINGS_DB_PATH)
+    try:
+        for chunk in _chunks(words):
+            placeholders = ",".join("?" * len(chunk))
+            for word, reading in connection.execute(
+                f"SELECT word, pinyin FROM readings WHERE word IN ({placeholders}) ORDER BY word, position", chunk
             ):
-                key = _wiktionary_key(pinyin)
-                cedict.setdefault(traditional, set()).add(key)
-                cedict.setdefault(simplified, set()).add(key)
-        finally:
-            connection.close()
+                by_word[word].append(reading)
+    finally:
+        connection.close()
     for entry in entries:
-        if entry.get("pinyin_no_tone"):
-            continue  # a dialect reading row: Mandarin notes do not belong under it
-        word = entry["traditional"] if entry["traditional"] in listed else entry["simplified"]
-        skip = {_wiktionary_key(entry.get("pinyin") or "")} | cedict.get(word, set())
-        others: list[str] = []
-        for pinyin in listed.get(word, []):
-            # A reading split into nonsense (Q = "kiū" -> "k i ū") is not shown; a Latin word ("AA") is fine.
-            # A tone mark split off its letter ("m ̌me") starts a token with a combining mark.
-            if not all(
-                (is_pinyin_token(token) or token.isupper()) and not unicodedata.combining(token[0])
-                for token in pinyin.split()
-            ):
-                continue
-            key = _wiktionary_key(pinyin)
-            if key and key not in skip:
-                skip.add(key)
-                others.append(pinyin)
-        if others:
-            entry["wiktionary_readings"] = others
-    return entries
+        if not entry.get("pinyin_no_tone"):
+            readings = by_word.get(entry["traditional"]) or by_word.get(entry["simplified"])
+            if readings:
+                entry["alternate_readings"] = readings
 
 
 def _ids_images_for(word: str) -> list[str]:
@@ -3793,7 +3778,7 @@ def _decorate(entries: list[dict]) -> list[dict]:
         if not entry.get("pinyin"):
             # Last resort: compose the reading from single-character readings.
             entry["pinyin"] = _compose_pinyin(entry["traditional"])
-    _attach_wiktionary_readings(entries)
+    _attach_alternate_readings(entries)
 
     # Annotate "word (reading)" inside the definitions for the UI (furigana).
     # Done after the reading lookup above, which still needs the plain text.
@@ -5278,6 +5263,7 @@ def _source_gloss_entries(query: str, limit: int = 20) -> list[dict]:
                     "pinyin": "",
                     "english": "",
                     "english_normalized": "",
+                    "match_anchors": ["wiktionary"],
                 }
             )
             if len(entries) >= limit:
@@ -5324,6 +5310,7 @@ def _source_gloss_entries(query: str, limit: int = 20) -> list[dict]:
                 "pinyin": "",
                 "english": "",
                 "english_normalized": "",
+                "match_anchors": ["wiktionary"],
             }
         )
         if len(entries) >= limit:
@@ -7000,12 +6987,17 @@ def _anchor_pinyin_prefix(anchor: str, letters: str) -> list[tuple] | None:
     return _prefix_rows(keys, rows, letters)
 
 
-def anchor_pinyin_key_rows(anchor: str) -> list[tuple]:
+def anchor_pinyin_key_rows(anchor: str, database: Path | None = None) -> list[tuple]:
     """Every (word, simplified, marked, toneless, numeric) row of one dictionary, in its pinyin_rows_sql order,
     exactly as _anchor_pinyin_sorted computes them (for an importer that stores them as `pinyin_keys`)."""
     source = next(item for item in _SOURCE_QUERIES if item["anchor"] == anchor)
     rows = []
-    connection = _connect(source["database"])
+    # A staging database needs a real close before the importer renames it.
+    connection = (
+        sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)
+        if database is not None
+        else _connect(source["database"])
+    )
     try:
         for record in connection.execute(source["pinyin_rows_sql"]):
             word = record[0]
@@ -7512,7 +7504,9 @@ def rank_by_category(
     # Keep that order inside a category; only annotate the category the page
     # needs for its "Other Dictionaries" heading and keep the relevance tier.
     quoted = len((query or "").strip()) >= 2 and query.strip().startswith('"') and query.strip().endswith('"')
-    if definition_search and (quoted or any(entry.get("_relevance") for entry in entries)):
+    if definition_search and (
+        quoted or any(entry.get("_relevance") or entry.get("match_anchors") for entry in entries)
+    ):
         # A row found by its definition belongs to the selected dictionaries
         # only when a SELECTED dictionary's definition contains the query. That
         # a selected dictionary also lists the headword is irrelevant: with
@@ -7525,6 +7519,9 @@ def rank_by_category(
             stub = entry.pop("_stub", False)
             if entry.pop("_head_match", False):
                 continue
+            # The gloss index found the match before converting the spelling for display.
+            # A lookup of the displayed spelling may miss the original Wiktionary gloss.
+            matched[i].update(entry.get("match_anchors") or ())
             if not matched[i]:
                 # Found through a source's definition but not verified in any: it must not count as a
                 # selected-dictionary match just because CEDICT knows the headword.
@@ -8316,7 +8313,7 @@ def _with_cedict_rows(rows: list[dict]) -> list[dict]:
         found = None
         if id(r) in stub_ids:
             found = best.get(r.get("traditional")) or best.get(r.get("simplified"))
-        out.append({**found[1], "_stub": True} if found else r)
+        out.append({**r, **found[1], "_stub": True} if found else r)
     return out
 
 

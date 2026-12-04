@@ -1,0 +1,13 @@
+opencode-go/muse-spark-1.2-contributor 228
+opencode-go/muse-spark-1.3-contributor 267
+opencode-go/gpt-6-luna 99
+opencode-go/claude-haiku-5-5 225
+opencode-go/qwen3.8-flash 502
+opencode-go/glm-5.3-flash 249
+opencode-go/hy3 507
+opencode-go/minimax-m3.1-flash 736
+opencode-go/mimo-v2.6-flash 1585
+opencode-go/deepseek-v4.1-flash 540
+opencode-go/hy4-flash-free 297
+opencode-go/iceman-contributor-free 322
+opencode-go/hungerg-free 633

@@ -49,6 +49,7 @@ COLUMNS = {
         "strokes": 3,  # 總筆畫數
         "zhuyin": 6,  # 注音一式
         "pinyin": 9,  # 漢語拼音
+        "alternate_pinyin": 10,  # 變體漢語拼音
         "definition": 13,  # 釋義
     },
     "revised": {
@@ -57,6 +58,7 @@ COLUMNS = {
         "strokes": 5,  # 總筆畫數
         "zhuyin": 8,  # 注音一式
         "pinyin": 11,  # 漢語拼音
+        "alternate_pinyin": 12,  # 變體漢語拼音
         "definition": 15,  # 釋義
     },
 }
@@ -287,6 +289,26 @@ def split_senses(
     return senses, notes
 
 
+def write_alternate_readings(connection: sqlite3.Connection, kind: str, rows) -> int:
+    """Store the official 變體漢語拼音 column alongside the normal MOE rows."""
+    table = PREFIX[kind] + "alternate_readings"
+    reading_col = COLUMNS[kind]["alternate_pinyin"]
+    connection.execute(f"DROP TABLE IF EXISTS {table}")
+    connection.execute(
+        f"CREATE TABLE {table} (word TEXT NOT NULL, pinyin TEXT NOT NULL, PRIMARY KEY (word, pinyin)) WITHOUT ROWID"
+    )
+    connection.executemany(
+        f"INSERT OR IGNORE INTO {table} VALUES (?, ?)",
+        (
+            (word, reading)
+            for values in rows
+            if (word := values.get(COLUMNS[kind]["word"], "").strip()) not in ("", "字詞名")
+            and (reading := values.get(reading_col, "").strip())
+        ),
+    )
+    return connection.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+
 def build_kind(connection: sqlite3.Connection, zip_path: Path, kind: str) -> int:
     """(Re)build one dictionary's tables inside the open merged database."""
     columns = COLUMNS[kind]
@@ -361,6 +383,7 @@ def build_kind(connection: sqlite3.Connection, zip_path: Path, kind: str) -> int
     connection.execute(
         f"INSERT INTO {prefix}senses_fts (word, text) SELECT word, text FROM {prefix}senses"
     )
+    write_alternate_readings(connection, kind, read_rows(zip_path))
     connection.commit()
     return connection.execute(f"SELECT count(*) FROM {prefix}moe").fetchone()[0]
 

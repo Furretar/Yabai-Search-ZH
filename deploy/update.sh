@@ -2,12 +2,12 @@
 # Pull the latest code on a serving machine and restart its app.
 # If the new version does not answer a health check, go back to the old one.
 #
-# Usage: deploy/update.sh <role>      role = laptop | tablet
+# Usage: deploy/update.sh <role> [checkout]      role = laptop | tablet
 # Run it inside that machine's clone (release.sh does this for you).
 set -euo pipefail
 
 ROLE="${1:?usage: update.sh laptop|tablet}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "${2:-$(dirname "$0")/..}" && pwd)"
 cd "$ROOT"
 
 if [ -f deploy/env.local ]; then
@@ -31,9 +31,13 @@ if command -v uv >/dev/null 2>&1; then
     uv sync --frozen --no-dev
 fi
 
-# Ask the supervisor loop (run.sh) to restart by stopping the app process.
+# Reload the supervisor's environment on systemd hosts. On Termux the
+# launcher is already running under the boot script.
 restart() {
-    if [ -f deploy/run/gunicorn.pid ] && kill -0 "$(cat deploy/run/gunicorn.pid)" 2>/dev/null; then
+    if [ "$ROLE" = laptop ] &&
+        [ "$(systemctl --user show yabai-app@laptop.service -p LoadState --value 2>/dev/null)" = loaded ]; then
+        systemctl --user restart yabai-app@laptop.service
+    elif [ -f deploy/run/gunicorn.pid ] && kill -0 "$(cat deploy/run/gunicorn.pid)" 2>/dev/null; then
         kill "$(cat deploy/run/gunicorn.pid)"
     fi
 }
@@ -63,14 +67,11 @@ if [ "$OLD" = "$NEW" ]; then
     exit 0
 fi
 
-restart
-sleep 3
-if healthy; then
+if restart && sleep 3 && healthy; then
     echo "[$ROLE] updated ${OLD:0:7} -> ${NEW:0:7}, healthy"
 else
     echo "[$ROLE] new version failed its health check, rolling back" >&2
     git reset --hard "$OLD"
-    restart
-    healthy || echo "[$ROLE] rollback also unhealthy, check the logs" >&2
+    (restart && healthy) || echo "[$ROLE] rollback also unhealthy, check the logs" >&2
     exit 1
 fi

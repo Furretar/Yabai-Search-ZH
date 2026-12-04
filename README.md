@@ -45,9 +45,13 @@ Or add `furretar2` on Discord.
 
 The language of the search results is decided by the language code. You can choose a language code from the drop-down menu on the left of the search bar.
 
-After selecting a language, results with definitions in the selected language will be shown first. Matching results in other languages will be shown in a section called "Other Dictionaries" below the main results.
+After selecting a language, results with definitions in the selected language will be shown first.
+
+Matching results in other languages will be shown in a section called "Other Dictionaries" below the main results. The highest frequency words with a match in any unselected dictionary will be shown first in this section. 
 
 Searching with `Taiwanese readings` enabled will match to Taiwanese readings instead of of Mainland readings.
+
+If `Both Readings` is enabled, both Mainland and Taiwanese readings will be matched. 
 
 #### Custom Dictionaries
 
@@ -136,15 +140,17 @@ It works with pinyin too: `guojia?` matches `国家级`.
 
 Use `*` to match any number of characters: `国家*` matches `国家`, `国家级`, `国家安全部`, etc.
 
-With Chinese characters, wildcard results are ranked like any other search. Tier 1 (exact) is a word that fits the whole pattern: `*后` matches every word that ends in 后, and `?后` matches every 2-character word that ends in 后. Tier 2 is a word that starts with something that fits the pattern, so 售后服务 comes after the exact matches for both `?后` and `*后`. Tier 3 is a word that has a match later inside it. Each tier is sorted by frequency.
+With Chinese characters, wildcard results are ranked like any other search. Tier 1 (exact) is a word that fits the whole pattern: `*后` matches every word that ends in 后, and `?后` matches every 2-character word that ends in 后. Tier 2 is a word that starts with something that fits the pattern, so 售后服务 comes after the exact matches for both `?后` and `*后`. Tier 3 is a word that has a match later inside it.
 
-A bare `*` fits every headword, so tiers 1-3 do not separate anything: every ordinary result is tier 1. Tiers 4-6 still apply, so a dialect-only reading, a word with no definition, or a word with no reading is demoted below the rest. Results are sorted by tier first, then by frequency. Words missing from the frequency list come last.
+A bare `*` fits every headword, so tiers 1-3 do not separate anything. Every ordinary result is tier 1. Tiers 4-6 still apply, so a dialect-only reading, a word with no definition, or a word with no reading is demoted below the rest. Words missing from the frequency list come last.
 
 ### Step 3: Formatting Results
 
 #### Simplified and Traditional
 
-Some characters were combined when converting from Traditional to Simplified. For example, `干`, `幹`, and `乾` all simplified into `干`. These are all displayed as different entries in traditional mode, but are combined in simplified mode. However, the definitions are kept separate with headers showing the traditional version that they apply to. You can see this [here](https://yabaisearch.org/?q=干&script=simplified&tone=1&phonetic=pinyin&taiwan=0&custom=0&compact=1&lang=EN).
+Some characters were combined when converting from traditional to simplified. For example, `干`, `幹`, and `乾` were all simplified into `干`. These are all displayed as different entries in traditional mode, but are combined in simplified mode. However, the definitions are kept separate with headers showing the traditional version that they apply to. You can see this [here](https://yabaisearch.org/?q=干&script=simplified&tone=1&phonetic=pinyin&taiwan=0&custom=0&compact=1&lang=EN).
+
+The both scripts `汉 (漢)` mode will display separated results, the same as traditional mode. The parser will also display text without converting it.
 
 Taiwanese definitions will also stay in traditional Chinese even in simplified mode.
 
@@ -153,14 +159,15 @@ Many characters and words have multiple readings, so a main reading must be chos
 
 Main readings only apply when searching with Chinese characters. When searching with pinyin, the searched reading will be displayed instead of the main reading. For example, when searching [`huo`](https://yabaisearch.org/?q=huo&custom=0&lang=EN), the character `和` will be displayed with the reading `huò`, despite the main reading being `hé`.
 
+CEDICT, MOE, and Wiktionary occasionally list alternate pronunciations. These are collected, merged, and displayed under the corresponding headwords, regardless of current dictionaries selected.
+
 #### CC-CEDICT
 
 CEDICT has separate entries for proper nouns and normal words. For example, the word/name 阮. The custom dictionary toggle is reliant on standardization of headwords into entries, so these are merged into 1 entry. Within the merged entry there are headers that show which traditional character applies to which meaning. This can be seen [here](https://yabaisearch.org/?q=%E5%8F%AA&script=simplified&tone=1&phonetic=pinyin&taiwan=0&custom=0&compact=1&lang=EN).
 
-CEDICT has entries that are cross-references, e.g. `血 [xiě] /see 血[xuè]/`. The UI lists them under **Other forms:** and merges all duplicates.
-
 Headwords with readings containing latin characters, such as `唱K`, will prioritize using Wiktionary readings that contain pinyin and tone information. For example, the CEDICT reading for `唱K`, `chàng K`, is replaced with Wiktionary's listed reading, `chàng kèi`.
 
+CEDICT has entries that are cross-references, e.g. `血 [xiě] /see 血[xuè]/`. The UI lists them under **Other forms:** and merges all duplicates.
 
 <h2 id="sources">Sources &amp; Licenses</h2>
 
@@ -205,14 +212,14 @@ This method is mostly accurate, but the Taiwanese readings displayed are not gua
 
 - <span id="baidu"></span>**[百度汉语](https://hanyu.baidu.com/)**
   632,834 headwords, 322,485 with definitions · © Baidu · Updated 2026-11-15
-    - Chinese-language definitions for words, idioms and single characters, with readings, parts of speech and character details, collected from Baidu Hanyu. Headwords Baidu has no definition for are still listed. Definitions and examples that are classical Chinese are kept in the database but not shown.
+    - Monolingual definitions from Baidu dictionary. Headwords with no definitions are also collected.
 
 
 ### Taiwan
 
 - <span id="moe"></span>**[《國語辭典簡編本》](https://language.moe.gov.tw/001/Upload/Files/site_content/M0001/respub/dict_concised_download.html)**
   45,178 entries · CC BY-ND 3.0 TW · Updated 2026-09-29
-    - Taiwan's Ministry of Education concise Mandarin dictionary - Taiwanese pronunciations and monolingual definitions written in Chinese.
+    - Taiwan's Ministry of Education concise Mandarin dictionary - Taiwanese pronunciations and monolingual definitions written in Chinese. Used to sort Taiwanese definitions.
 
 - <span id="moe_revised"></span>**[《重編國語辭典修訂本》](https://language.moe.gov.tw/001/Upload/Files/site_content/M0001/respub/dict_reviseddict_download.html)**
   163,909 entries · CC BY-ND 3.0 TW · Updated 2026-09-29
@@ -224,14 +231,14 @@ This method is mostly accurate, but the Taiwanese readings displayed are not gua
 - <span id="jpwiktionary"></span>**[ウィクショナリー](https://ja.wiktionary.org/)**
   16,342 entries · CC BY-SA 4.0 · Updated 2026-11-15
     - Chinese headwords with Japanese-language definitions from Japanese Wiktionary.
-    - Also lists 332,512 Chinese Wikipedia article titles with their Japanese title as the definition, marked "(ウィキペディア)" (see Wikipedia below).
+    - Also lists 332,512 Chinese Wikipedia article titles with their Japanese title as the definition.
 
 
 ### Wikipedia
 
 - <span id="wikipedia"></span>**[Chinese Wikipedia](https://zh.wikipedia.org/)**
   2,107,028 article and redirect titles · CC BY-SA 4.0 · Updated 2026-11-15
-    - Only the titles and their English and Japanese titles (from the official [Wikimedia dumps](https://dumps.wikimedia.org/zhwiki/latest/)), added to the three Wiktionary sources above so proper nouns, works and place names can be found. A word that is only a Wikipedia title links to its article on zh.wikipedia.org.
+    - Article titles in English, Japanese, and Chinese can be searched as well, (from the official [Wikimedia dumps](https://dumps.wikimedia.org/zhwiki/latest/)).
     - Titles written with Latin letters or digits are left out. Wikipedia titles are not used to cut sentences into words.
 
 
@@ -239,7 +246,7 @@ This method is mostly accurate, but the Taiwanese readings displayed are not gua
 
 - <span id="fineweb2-frequency"></span>**[FineWeb2 Mandarin Frequency List](https://github.com/Furretar/FineWeb2-Mandarin-Frequency-List)**
   499,308 words (571,823 spellings) · ODC-BY corpus · Updated 2026-11-15
-    - A frequency list we developed from 20GB of the FineWeb2 corpus, counting words found in the dictionaries above (Baidu Hanyu's headwords included). SUBTLEX-CH (Cai & Brysbaert, 2010, CC BY 4.0) was used to develop it.
+    - A frequency list we developed from 20GB of the FineWeb2 corpus, counting words found in the dictionaries above. SUBTLEX-CH (Cai & Brysbaert, 2010, CC BY 4.0) was used to develop it.
 
 
 ### Vocabulary
@@ -263,7 +270,7 @@ This method is mostly accurate, but the Taiwanese readings displayed are not gua
 ---
 
 ## Hosting
-Yabai Search is currently hosted locally on various devices, including a laptop, desktop, and android tablets. You can view the current host in the hamburger menu in the top-right. The host with lowest latency is chosen as the global host. Each user will probe each host and be redirected to the fastest host from their location, the local host. To avoid conflicts when making accounts, users will be redirected to the global host when signing up.
+Yabai Search is currently hosted locally. You can view the current host in the hamburger menu in the top-right. The host with lowest latency is chosen as the global host. Each user will probe each host and be redirected to the fastest host from their location, the local host.
 
 The local host will change if another host is at least 20% faster for longer than 30 seconds. The global host wil change if another host is at least 20% faster for longer than 5 minutes, with a cooldown of 30 minutes. The cooldowns will be ignored if the global host takes longer than 3 seconds to respond. The global host will be switched immediately if it doesn't respond for 10 seconds. The hosts must be synced before switching.
 
@@ -272,7 +279,6 @@ The local host will change if another host is at least 20% faster for longer tha
 ### Todo
 - Add character search and stroke order in the details page, mainland and taiwan
 - check for security issues
-- where possible edit DB instead of applying changes in JS
 - add audio to details page
 - add example sentences
 - ai generate missing definitions for jp and en

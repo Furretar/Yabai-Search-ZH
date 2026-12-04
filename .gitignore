@@ -3,7 +3,13 @@
 __pycache__/
 *.pyc
 # Dictionary data is downloaded and built by the importers; keep it out of git.
-data/
+/data/*
+!/data/accounts/
+/data/accounts/*
+!/data/accounts/*.py
+!/data/accounts/migrations/
+!/data/accounts/templates/
+/data/accounts/**/*.sqlite*
 # Judged relevance fixtures are source, not generated dictionary data.
 !tests/data/
 !tests/data/**

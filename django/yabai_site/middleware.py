@@ -16,7 +16,7 @@ from django.db import connection
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 
 from accounts import writer
-from yabai_search.debug import perf as pd
+from scripts.debug import perf as pd
 
 # Private ranges that may reach the origin without the shared secret: the home
 # LAN and Tailscale.

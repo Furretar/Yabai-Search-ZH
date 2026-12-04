@@ -45,7 +45,7 @@ SOURCES = [
     ("cedict.sqlite", "SELECT simplified || ' ' || traditional || ' ' || english FROM entries"),
     ("moe-taiwan/moe.sqlite", "SELECT text FROM senses UNION ALL SELECT text FROM rev_senses"),
     ("baidu/baidu_clean.sqlite", "SELECT text FROM senses_text"),
-    ("ja_ai.sqlite", "SELECT text FROM senses"),
+    ("../ai-dictionaries/ja/ja_ai.sqlite", "SELECT text FROM senses"),
 ]
 
 

@@ -1,7 +1,7 @@
 """Show where one word survives or drops out of a search, stage by stage.
 
-    python -m yabai_search.debug.trace_query zhi 纸
-    python -m yabai_search.debug.trace_query zhi 只 --page-size 25
+    python -m scripts.debug.trace_query zhi 纸
+    python -m scripts.debug.trace_query zhi 只 --page-size 25
 
 Stages (the same calls /api/search makes for the complete request):
   1. data     the raw CEDICT rows for the word (pinyin, toneless key, frequency)

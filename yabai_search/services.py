@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from yabai_search import db, expensive_search_cache, merge_simp_trad, parser
-from yabai_search.debug import perf as pd
+from scripts.debug import perf as pd
 from yabai_search.default_config import DEFAULTS, SETTINGS
 from yabai_search.overrides import PREFERRED_READINGS
 from yabai_search.pinyin import to_numeric, to_toneless
@@ -856,6 +856,7 @@ def _expand_variants(results: list[dict]) -> list[dict]:
     merge).
     """
     best: dict[tuple, tuple[int, dict]] = {}
+    matched_by_headword: dict[tuple, set[str]] = {}
     order: list[tuple] = []
     # Pre-index results by traditional form so a redirect whose target is already
     # in this result set can reuse the decorated entry instead of triggering
@@ -914,6 +915,8 @@ def _expand_variants(results: list[dict]) -> list[dict]:
             # De-duplicate by headword, not reading: the capitalized (surname) and
             # plain versions of a word (e.g. 阮 Ruǎn / ruǎn) collapse to one.
             key = (e["traditional"], e["simplified"])
+            if entry.get("match_anchors"):
+                matched_by_headword.setdefault(key, set()).update(entry["match_anchors"])
             if found_as and (e is not entry or e.get("main")):
                 e = {**e, "found_as": sorted(set(found_as) | set(e.get("found_as") or []))}
             score = _reading_score(e, main)
@@ -926,14 +929,17 @@ def _expand_variants(results: list[dict]) -> list[dict]:
     for key in order:
         score, e = best[key]
         # A copy, so a cached lookup() entry is never mutated.
-        expanded.append({**e, "reading_score": score})
+        entry = {**e, "reading_score": score}
+        if key in matched_by_headword:
+            entry["match_anchors"] = sorted(matched_by_headword[key])
+        expanded.append(entry)
     return expanded
 
 
 # Debug log: the last few searches, with each SQL statement's timing (see
 # db.start_log). The per-request instrumentation is on by default.
 SEARCH_LOG_ENTRIES = 5  # how many searches data/search.log keeps
-_SEARCH_LOG_PATH = BASE.parent / "archives" / "search.log"
+_SEARCH_LOG_PATH = db.DATA_DIR / "search.log"
 _recent_searches: "collections.deque[dict]" = collections.deque(
     maxlen=SEARCH_LOG_ENTRIES
 )
@@ -1402,6 +1408,29 @@ def _tok(text: str, trad: str, simp: str, entries: list[dict]) -> dict:
     if simp != text:
         token["simplified"] = simp
     return token
+
+
+def annotation_with_original_text(payload: bytes, original: str) -> bytes:
+    """Restore the input spelling for display without changing token boundaries."""
+    # Each normalized punctuation mark takes the place of the original mark
+    # and its surrounding spaces. Keep the offsets on either side of that run.
+    offsets = [0]
+    start = 0
+    for match in db._CJK_PUNCT_RE.finditer(original):
+        offsets.extend(range(start + 1, match.start() + 1))
+        offsets.append(match.end())
+        start = match.end()
+    offsets.extend(range(start + 1, len(original) + 1))
+
+    result = json.loads(payload)
+    start = 0
+    for token in result["tokens"]:
+        end = start + len(token["text"])
+        text = original[offsets[start] : offsets[end]]
+        if text != token["text"]:
+            token["original"] = text
+        start = end
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 @lru_cache(maxsize=32)

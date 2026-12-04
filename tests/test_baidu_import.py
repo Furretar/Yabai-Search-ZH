@@ -81,6 +81,25 @@ def test_the_website_text_of_a_sense(base, tmp_path):
     assert [r[0] for r in db.execute("SELECT word FROM words_with_definition ORDER BY word")] == sorted(["学习", "朩", "木", "行"])
 
 
+def test_rebuilding_merged_database_preserves_base_and_clean_rows(base, tmp_path):
+    clean = tmp_path / "clean.sqlite"
+    csv = tmp_path / "clean.csv"
+    with sqlite3.connect(base) as db:
+        db.execute("CREATE TABLE senses (word TEXT, position INTEGER, text TEXT)")
+        db.execute("INSERT INTO senses(rowid, word, position, text) VALUES (123, '旧', 1, '以前の定義')")
+    conv.build(base, clean, csv, quiet=True)
+    with sqlite3.connect(clean) as db:
+        expected = db.execute("SELECT * FROM senses_text ORDER BY word, position").fetchall()
+
+    conv.build(clean, clean, csv, quiet=True)
+    with sqlite3.connect(clean) as db, sqlite3.connect(base) as raw:
+        assert db.execute("SELECT * FROM senses_text ORDER BY word, position").fetchall() == expected
+        for name in ("raw", "zici_raw", "senses"):
+            assert db.execute(f"SELECT rowid, * FROM base_{name} ORDER BY rowid").fetchall() == raw.execute(
+                f"SELECT rowid, * FROM {name} ORDER BY rowid"
+            ).fetchall()
+
+
 def test_character_facts_are_kept_and_generated_examples_are_not(base, tmp_path):
     conv.build(base, tmp_path / "clean.sqlite", tmp_path / "clean.csv", quiet=True)
     db = sqlite3.connect(tmp_path / "clean.sqlite")

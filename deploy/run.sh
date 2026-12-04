@@ -40,7 +40,7 @@ esac
 APP="yabai_site.wsgi:application"
 # yabai_site and dictionary live in ./django, a plain folder that is put on the import path here (the
 # accounts replication commands and manage.py below import them too).
-export PYTHONPATH="$ROOT/django${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$ROOT/django:$ROOT/data${PYTHONPATH:+:$PYTHONPATH}"
 THREADS="${YABAI_THREADS:-8}"
 # Slow 32-bit tablets need a longer worker timeout for the pure-Python OpenCC.
 TIMEOUT="${YABAI_TIMEOUT:-60}"

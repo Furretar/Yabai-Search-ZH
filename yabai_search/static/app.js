@@ -302,12 +302,24 @@ function scheduleAccountSave() {
 // --- Word lists ----------------------------------------------------------------
 // [{id, name, words: [{simplified, traditional, pinyin}]}], in local storage (and the account, above).
 function loadWordLists() {
+    let lists = [];
     try {
-        const lists = JSON.parse(localStorage.getItem(WORD_LISTS_KEY));
-        return Array.isArray(lists) ? lists.filter((list) => list && list.id) : [];
+        const stored = JSON.parse(localStorage.getItem(WORD_LISTS_KEY));
+        if (Array.isArray(stored)) lists = stored.filter((list) => list && list.id);
     } catch (error) {
-        return [];
+        // Unavailable storage still gets the default list.
     }
+    const favorites = lists.find((list) => typeof list.name === "string" && list.name.toLowerCase() === "favorites");
+    if (favorites) {
+        favorites.name = "Favorites";
+        return lists;
+    }
+    // Keep the default ID stable across reads. Only an edit should stamp local data as newer than Drive.
+    let id = "favorites";
+    for (let suffix = 2; lists.some((list) => list.id === id); suffix += 1) {
+        id = `favorites-${suffix}`;
+    }
+    return [{ id, name: "Favorites", words: [] }, ...lists];
 }
 
 function saveWordLists(lists) {
@@ -381,8 +393,6 @@ const anchorLang = new Map(dictToggles.map((toggle) => [toggle.dataset.anchor, g
 const togglesWith = (attribute) =>
     new Set(dictToggles.filter((toggle) => toggle.dataset[attribute]).map((toggle) => toggle.dataset.anchor));
 const formsAnchors = togglesWith("suppliesForms"); // they supply the variant forms ("Other forms")
-const notesAnchors = togglesWith("suppliesNotes"); // they supply the pronunciation notes ("Taiwan pr.")
-const readingsAnchors = togglesWith("suppliesReadings"); // they supply a word's other readings ("Also pronounced")
 const sharedGroupAnchors = togglesWith("sharedGroups"); // their blocks for several spellings merge into one
 // Dictionaries shown as ONE row (the "merged" trait in db.py, on the lead's toggle as data-merged="a,b"): selecting
 // one selects them all, and a result merges their definitions into one block, the lead's header first.
@@ -2052,57 +2062,22 @@ function renderDefinition(text, taiwanRefs, linkChinese) {
     return fragment;
 }
 
-// Pull pronunciation notes out of a definition: "Taiwan pr. [...]" and
-// "also/old/colloquial pr. [...]". Returns the cleaned definition text plus the
-// raw numeric readings found in each category. Non-Taiwan notes keep their
-// register label (e.g. "colloquial") so it can be shown next to the reading
-// instead of being left behind as stray text in the definition.
-function extractPronunciations(text) {
-    const taiwan = new Set();
-    const others = []; // { reading, label } - label is "" for a plain note
-    const classifiers = new Set();
-    // A register word can sit right in front of "pr." ("colloquial pr.",
-    // "also pr.", "Beijing pr."). Capture it so it is removed together with the
-    // reading; otherwise words like "colloquial" would linger in the definition.
-    const PR_LABELS = "Taiwan|Taiwanese|colloquial|coll\\.|archaic|literary|formal|"
-        + "informal|dialectal|dialect|old|ancient|also|Beijing|commonly|Cantonese|"
-        + "surname|variant";
-    const cleaned = text
-        .replace(
-            new RegExp(`[;\\s]*(?:(${PR_LABELS})\\s+)?pr\\.\\s*\\[([^\\]]+)\\]`, "g"),
-            (_, label, p) => {
-                const key = label ? label.replace(/\.$/, "") : "";
-                // "Taiwan pr." keeps its own row; everything else is an alternate
-                // reading, tagged with its label ("also" reads as a plain note).
-                if (key === "Taiwan") taiwan.add(p);
-                else others.push({ reading: p, label: key === "also" ? "" : key });
-                return "";
-            }
-        )
-        .replace(/[;\s]*pronounced\s+\[([^\]]+)\]/g, (_, p) => (others.push({ reading: p, label: "" }), ""))
-        // Classifiers are a comma-separated list of "word[pinyin]" tokens, e.g.
-        // "CL:個|个[ge4],位[wei4]". Match whole tokens so a trailing ")" (as in
-        // "(CL:首[shou3])") is not swallowed, and capture every token.
-        .replace(
-            /[;\s]*CL:\s*([^\s\[;,/]+\[[^\]]+\](?:\s*,\s*[^\s\[;,/]+\[[^\]]+\])*)/g,
-            (_, list) => (list.split(/\s*,\s*/).forEach((token) => classifiers.add(token)), "")
-        )
-        // Remaining bare numeric-pinyin brackets, e.g. "... sb; Taiwan pr. [pang2],
-        // [bang1], [bang4]". Only when preceded by a separator, so cross-references
-        // like 字[pin] are left untouched.
-        .replace(/(?:^|[\s,;]+)\[([A-Za-zü:]+[0-9](?:\s+[A-Za-zü:]+[0-9])*)\]/g, (_, p) => (others.push({ reading: p, label: "" }), ""));
-    return {
-        text: cleaned
-            .replace(/\s*;\s*;/g, ";")
-            .replace(/\(\s*\)/g, "") // drop parentheses the removal left empty
-            .replace(/\s+;/g, ";") // tidy a space left before a separator
-            .replace(/[;\s]+$/g, "")
-            .replace(/\s{2,}/g, " ")
-            .trim(),
-        taiwan: [...taiwan],
-        others,
-        classifiers: [...classifiers],
-    };
+// The server supplies the alternate readings before any dictionary is toggled.
+function alternatePronunciationRow(readings, variants, text) {
+    if (!readings?.length) return null;
+    const key = (pinyin) => readingKey(pinyin || "").toLowerCase().replace(/[ 5]/g, "");
+    const seen = new Set(variants.map((variant) => key(variant.reading)));
+    const row = document.createDocumentFragment();
+    const headword = maskGlyphs(text);
+    let count = 0;
+    for (const reading of readings) {
+        const readingId = key(reading);
+        if (!readingId || seen.has(readingId)) continue;
+        seen.add(readingId);
+        if (count++) row.append(document.createTextNode(", "));
+        row.append(furigana(headword, reading));
+    }
+    return count ? detailRow("Also pronounced:", row) : null;
 }
 
 // A muted detail row under a result (alternate pronunciations), styled exactly
@@ -3308,35 +3283,6 @@ function fillEntryRow(row, entry) {
     const defsBox = document.createElement("div");
     defsBox.className = "entry-defs";
 
-    // "Taiwan pr." / "also pr." / variant-form notes (all CC-CEDICT data), shown
-    // only while CC-CEDICT is on for this row, right after its block.
-    const notes = [];
-    if (anyEnabled(enabled, notesAnchors)) {
-        const prons = extractPronunciations(entry.english_normalized);
-        // With Taiwan readings already active, the separate Taiwan note is
-        // redundant, so hide it.
-            if (!state.taiwan) {
-                for (const note of prons.taiwan) {
-                    notes.push(detailRow("Taiwan pronunciation: ", furigana(primaryMasked, numericToMarked(note))));
-                }
-            }
-            for (const note of prons.others) {
-                // In Taiwan mode, a "colloquial" note that repeats the Taiwan
-                // reading already shown as the headword is redundant (e.g. 胺:
-                // Taiwan ān, "colloquial pr. [an1]"). Hide just that duplicate;
-                // other registers keep their note.
-                const register = (note.label || "").toLowerCase();
-                const duplicateTaiwan =
-                    state.taiwan &&
-                    Boolean(entry.pinyin_taiwan) &&
-                    (register === "colloquial" || register === "coll") &&
-                    numericToMarked(note.reading) === reading;
-                if (duplicateTaiwan) continue;
-                const label = note.label ? `Also pronounced (${note.label}): ` : "Also pronounced: ";
-                notes.push(detailRow(label, furigana(primaryMasked, numericToMarked(note.reading))));
-            }
-    }
-
     // One block per dictionary. When several traditional spellings share a
     // headword, their reading/character headers go inside that block, after the
     // dictionary name, so the dictionary header is not repeated.
@@ -3370,36 +3316,6 @@ function fillEntryRow(row, entry) {
             );
         }
     }
-    // Wiktionary's other Mandarin readings of this word ("Also pronounced"),
-    // shown right after the Wiktionary block. The server already left out the
-    // readings that have a CC-CEDICT row of their own; the reading on this row
-    // and the ones the CC-CEDICT notes above already give are skipped here.
-    const wiktionaryNotes = [];
-    {
-        // Same key as the server's _wiktionary_key: spacing and the neutral tone 5 ignored.
-        const shownKey = (text) => readingKey(text || "").toLowerCase().replace(/[ 5]/g, "");
-        const shown = new Set([shownKey(reading), shownKey(entry.pinyin)]);
-        if (anyEnabled(enabled, notesAnchors)) {
-            const prons = extractPronunciations(entry.english_normalized);
-            for (const note of prons.others) shown.add(shownKey(numericToMarked(note.reading)));
-            if (!state.taiwan) {
-                for (const note of prons.taiwan) shown.add(shownKey(numericToMarked(note)));
-            }
-        }
-        for (const other of entry.wiktionary_readings || []) {
-            const key = shownKey(other);
-            if (!key || shown.has(key)) continue;
-            shown.add(key);
-            wiktionaryNotes.push(detailRow("Also pronounced: ", furigana(primaryMasked, other)));
-        }
-    }
-    const appendWiktionaryNotes = (anchors) => {
-        if (wiktionaryNotes.length && anchors.some((anchor) => readingsAnchors.has(anchor))) {
-            defsBox.append(...wiktionaryNotes.splice(0));
-        }
-    };
-
-    let notesPlaced = false;
     const mergedDrawn = new Set();
     for (const [anchor, blocks] of byAnchor) {
         const lead = membersOf(anchor)[0];
@@ -3409,19 +3325,12 @@ function fillEntryRow(row, entry) {
                     definitionsBlock(mergedBlocks.get(lead), entry.taiwan_refs, primary, reading, entry.forms || [], altForm),
                 );
                 mergedDrawn.add(lead);
-                appendWiktionaryNotes(membersOf(lead));
             }
             continue;
         }
         const source = blockFor(anchor, blocks);
         defsBox.append(definitionsBlock(source, entry.taiwan_refs, primary, reading, entry.forms || [], altForm));
-        appendWiktionaryNotes([anchor]);
-        if (notesAnchors.has(anchor) && notes.length) {
-            defsBox.append(...notes);
-            notesPlaced = true;
-        }
     }
-    if (notes.length && !notesPlaced) defsBox.append(...notes);
 
     // The headword shows one dialect's reading above it. The other dialects are
     // notes below the definitions, e.g. "Southern Min: im¹ bo⁵鹰婆".
@@ -3493,6 +3402,11 @@ function fillEntryRow(row, entry) {
             "This entry contains characters that cannot be rendered with Unicode.";
         defsBox.append(note);
     }
+
+    const otherPronunciations = alternatePronunciationRow(
+        entry.alternate_readings, variants, variants[0].form
+    );
+    if (otherPronunciations) defsBox.append(otherPronunciations);
 
     let actions = null;
     if (definitions.length || (entry.sources && entry.sources.length)) {
@@ -3862,7 +3776,14 @@ function cloneDefinition(source, entry) {
 let mainResultCount = 0;
 
 // Add one entry's definitions, source chips and forms to another entry.
+function mergeAlternateReadings(target, source) {
+    if (source.alternate_readings?.length) {
+        target.alternate_readings = [...new Set([...(target.alternate_readings || []), ...source.alternate_readings])];
+    }
+}
+
 function mergeEntry(target, addition) {
+    mergeAlternateReadings(target, addition);
     if (
         !addition.main &&
         addition.traditional &&
@@ -4053,6 +3974,7 @@ function isVariantRowOf(row, target) {
 
 // List the row's spelling under the target's "Traditional forms" (its definitions are not added).
 function addTraditionalForm(target, row) {
+    mergeAlternateReadings(target, row);
     target.mergedForms = target.mergedForms || [];
     if (row.traditional && !target.mergedForms.some((form) => (form.traditional ?? form) === row.traditional)) {
         target.mergedForms.push({ traditional: row.traditional, pinyin: row.pinyin || "" });
@@ -5403,9 +5325,16 @@ const CJK_RE = /\p{Script=Han}/u;
 
 // The token's text in the chosen script, from the backend's whole-sentence
 // OpenCC conversion (so it is context-aware, e.g. 一只 -> 一隻); falls back to
-// the original text if the conversion is missing.
+// the original text if the conversion is missing. Both preserves the input.
 function scriptText(token) {
+    if (state.scriptBoth) return token.original ?? token.text;
     return (state.script === "traditional" ? token.traditional : token.simplified) || token.text;
+}
+
+function parsedReading(entry) {
+    // The parser shows one reading per token. Both prefers the Taiwan reading
+    // regardless of which single region was selected before.
+    return state.regionBoth ? entry.pinyin_taiwan || entry.pinyin : entryReading(entry);
 }
 
 function renderParsed(tokens) {
@@ -5423,8 +5352,7 @@ function renderParsed(tokens) {
             const entry = token.entries[0];
             dialect = entry.pinyin_label || "";
             const text = scriptText(token);
-            const reading = state.taiwan && entry.pinyin_taiwan ? entry.pinyin_taiwan : entry.pinyin;
-            node.append(furigana(maskGlyphs(text), reading, !entry.pinyin_no_tone));
+            node.append(furigana(maskGlyphs(text), parsedReading(entry), !entry.pinyin_no_tone));
             node.classList.add("clickable");
             node.addEventListener("click", () => {
                 setTitle(text);

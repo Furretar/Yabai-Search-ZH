@@ -483,12 +483,14 @@ def api_annotate(request):
         return _json({"detail": "Text is too long."}, status=413)
     # Normalize before the lru_cache call so the same text with ASCII or
     # full-width punctuation shares one cached result.
-    text = db.normalize_cjk_punct(text)
+    normalized = db.normalize_cjk_punct(text)
     services.pd.mark("handler_start")
     queue_ms = round((started - getattr(request, "yabai_arrived", started)) * 1000, 2)
     before = services._annotate_text.cache_info()
     with services.pd.stage("annotate"):
-        payload, stats, counters = services._annotate_text(text)
+        payload, stats, counters = services._annotate_text(normalized)
+        if normalized != text:
+            payload = services.annotation_with_original_text(payload, text)
     cache_hit = services._annotate_text.cache_info().hits > before.hits
     services.pd.mark("handler_end")
 
@@ -500,7 +502,7 @@ def api_annotate(request):
     response = HttpResponse(payload, content_type="application/json")
     response["Server-Timing"] = ", ".join(parts)
     response["X-Yabai-Debug"] = json.dumps(
-        {**counters, "cache_hit": cache_hit, "thread": threading.current_thread().name},
+        {**counters, "body_bytes": len(payload), "cache_hit": cache_hit, "thread": threading.current_thread().name},
         separators=(",", ":"),
         ensure_ascii=True,
     )

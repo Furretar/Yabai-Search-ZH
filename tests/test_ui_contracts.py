@@ -484,6 +484,29 @@ def test_parsed_area_reserves_space_for_furigana():
     assert "line-height: 3.2;" in rule
 
 
+def test_parsed_reading_prefers_taiwan_in_both_regions():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not available")
+    js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
+    parsed = js[js.index("function parsedReading("):js.index("function renderParsed(")]
+    entry = js[js.index("function entryReading("):js.index("// The reading a sense group shows")]
+    harness = r"""
+const assert = require("node:assert/strict");
+const state = {regionBoth: true, taiwan: false};
+const token = {pinyin: "pō", pinyin_taiwan: "pǒ"};
+assert.equal(parsedReading(token), "pǒ");
+state.taiwan = true;
+assert.equal(parsedReading(token), "pǒ");
+assert.equal(parsedReading({pinyin: "de"}), "de");
+state.regionBoth = false;
+assert.equal(parsedReading(token), "pǒ");
+state.taiwan = false;
+assert.equal(parsedReading(token), "pō");
+"""
+    subprocess.run([node, "-e", parsed + entry + harness], check=True)
+
+
 def test_timing_tooltip_uses_lag_and_db_timings():
     """The timing tooltip shows lag, DB times and first paint."""
     js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
@@ -550,12 +573,33 @@ def test_furigana_layout_is_batched():
     assert "queueMicrotask(flushFuriganaLayout)" in js
 
 
-def test_taiwan_mode_hides_duplicate_colloquial_note():
-    """A colloquial reading that repeats the Taiwan reading is not shown twice."""
+def test_alternate_readings_are_one_row_and_exclude_displayed_readings():
+    """Only the headword reading and duplicates are hidden, regardless of dictionary selection."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not available")
     js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
-    assert "duplicateTaiwan" in js
-    assert 'register === "colloquial"' in js
-    assert "numericToMarked(note.reading) === reading" in js
+    start = js.index("function alternatePronunciationRow(")
+    end = js.index("// A muted detail row", start)
+    harness = r"""
+const assert = require("node:assert/strict");
+const readingKey = pinyin => pinyin;
+const maskGlyphs = text => text;
+const document = {
+    createDocumentFragment: () => ({items: [], append(item) { this.items.push(item); }}),
+    createTextNode: text => text,
+};
+const furigana = (word, reading) => [word, reading];
+const detailRow = (label, fragment) => [label, fragment.items];
+assert.deepEqual(
+    alternatePronunciationRow(["xuè", "xiě", "xuě", "xuě"], [{reading: "xiě"}], "血"),
+    ["Also pronounced:", [["血", "xuè"], ", ", ["血", "xuě"]]]
+);
+assert.equal(alternatePronunciationRow(["xiě"], [{reading: "xiě"}], "血"), null);
+"""
+    subprocess.run([node, "-e", js[start:end] + harness], check=True)
+    fill = js[js.index("function fillEntryRow(") : js.index("function entryOptions(")]
+    assert fill.index("alternatePronunciationRow(") > fill.index("for (const [anchor, blocks] of byAnchor)")
 
 
 def test_frontend_keeps_reading_and_character_lines_separate():
@@ -622,23 +666,23 @@ def test_each_dictionary_links_to_its_own_site_from_its_traits():
 
 
 def test_the_page_names_no_dictionary_but_reads_their_declared_capabilities():
-    """What a dictionary can do (variant forms, pronunciation notes, merged spellings) is declared in db.py.
+    """Variant forms and merged spellings are capabilities declared in db.py.
 
     The script must not decide by a dictionary's name: it reads the capability from the dictionary's toggle.
     """
     from yabai_search import db
 
     declared = {item["anchor"]: item for item in db.dictionaries()}
-    assert declared["cedict"].get("supplies_forms") and declared["cedict"].get("supplies_notes")
+    assert declared["cedict"].get("supplies_forms")
     assert declared["cedict"].get("shared_groups")
     assert not declared["wiktionary"].get("supplies_forms")
     html = (ROOT / "yabai_search/templates/index.html").read_text(encoding="utf-8")
-    for attribute in ("data-supplies-forms", "data-supplies-notes", "data-shared-groups"):
+    for attribute in ("data-supplies-forms", "data-shared-groups"):
         assert attribute in html
     js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
     for name in ('"cedict"', '"wiktionary"', '"moe"', '"zhwiktionary"', '"jpwiktionary"', '"baidu"', '"unihan"'):
         assert name not in js, f"app.js decides by the dictionary name {name}"
-    assert "formsAnchors.has(source.anchor)" in js and "notesAnchors.has(anchor)" in js
+    assert "formsAnchors.has(source.anchor)" in js
 
 
 def test_dungan_reading_is_one_muted_line():

@@ -34,7 +34,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path.insert(0, str(HERE / "lib"))
+sys.path.insert(0, str(HERE / "tools"))
 
 GEN = HERE / "generate-indexes-optimizations"
 OUT = ROOT / "data" / "generated-indexes-optimizations"
@@ -61,6 +61,7 @@ STEPS: list[Step] = [
     Step("definition_grams", "import_definition_grams.py", "gram index of definitions (exact negative filter)", [OUT / "definition_grams.sqlite"]),
     Step("taiwan_readings", "build_taiwan_readings.py", "the Taiwan reading of every dictionary row", [OUT / "taiwan_readings.sqlite"]),
     Step("main_readings", "build_main_readings.py", "the fixed main reading and Taiwan reading of every headword", [OUT / "main_readings.sqlite"]),
+    Step("alternate_readings", "build_alternate_readings.py", "alternate pronunciations from CC-CEDICT, Wiktionary and MOE", [OUT / "alternate_readings.sqlite"]),
     Step("headwords", "build_headwords.py", "frequency rank and HSK level of every word form", [OUT / "headwords.sqlite"]),
     Step("search_index", "build_search_index.py", "the sorted '*' headword list and the sources that define each word", [OUT / "search_index.sqlite"]),
     Step("segmenter", "build_segmenter.py", "the text parser's word list and its cache", [OUT / "segmenter.pickle", ROOT / "data" / "dl-base-dictionaries" / "cedict_userdict.txt"]),
@@ -147,6 +148,7 @@ def probe(names: list[str]) -> dict[str, dict[str, str]]:
         "definition_grams": definition_grams,
         "taiwan_readings": lambda: (("current", "signature matches") if db.taiwan_table_status() == "ok" else (db.taiwan_table_status(), "signature does not match the sources/rules")),
         "main_readings": lambda: (("current", "signature matches") if db.main_readings_table_status() == "ok" else (db.main_readings_table_status(), "signature does not match the sources/rules")),
+        "alternate_readings": lambda: app_check("_alternate_readings_ok"),
         "headwords": lambda: app_check("_headwords_ok"),
         "entries": lambda: app_check("_entries_ok"),
         "search_index": lambda: app_check("_search_index_ok"),
