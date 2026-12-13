@@ -376,6 +376,17 @@ NOTE_LABELS: set[str] = {
     "opera", "theater", "cinema", "calligraphy", "poetry", "literature", "buddhism", "taoism", "daoism",
     "christianity", "catholicism", "protestantism", "islam", "religion", "chinese mythology", "greek mythology",
     "mythology",
+    # CC-CEDICT labels found at the front of definitions (2026-12-05); a dated "neologism c. 2017" is matched by
+    # pattern in app.js (NEOLOGISM_LABEL_RE)
+    "literal and figurative", "metonym", "written", "spoken", "hon.", "med.", "pharm.", "interj.", "prc",
+    "northern dialect", "wu dialect", "bird species of china",
+    "gaming", "video gaming", "dentistry", "dental", "commerce", "retail", "typography", "typesetting", "publishing",
+    "publishing industry", "ball sports", "athletics", "sport", "gymnastics", "weightlifting", "diving",
+    "folk religion", "chinese folk religion", "buddhist", "ornithology", "entomology", "horticulture",
+    "microbiology", "epidemiology", "medical", "electrical", "fashion", "cosmetics", "perfumery", "chinese opera",
+    "film and tv", "filmmaking", "manufacturing", "computer networking", "cryptography", "semantics",
+    "chinese phonetics", "chinese chess", "gambling", "geopolitics", "stock market", "insurance", "legal",
+    "nuclear energy", "molecular physics", "rocketry", "physiognomy", "telephony", "cuisine", "bdsm",
 }
 
 # Words whose "Other forms" row should be hidden (e.g. when it just repeats a
@@ -432,8 +443,13 @@ NORMALIZE_RULES: list[tuple[str, str]] = [
     (r"\bcf\.", "see"),
     # "(Tw)" is CEDICT's shorthand for a Taiwan-specific usage.
     (r"\(Tw\)", "(Taiwan)"),
-    # "fig." = figurative.
-    (r"\bfig\.", "figurative"),
+    # "fig." = figurative, written as the label "(figurative)" (the page moves it behind the definition). In order:
+    # "(fig.)" is already bracketed; "(lit. and fig.)" is one label; inside other brackets ("(usu. fig.)") it is
+    # just the word; anywhere else ("fig. authentic", "...; fig. to be jealous") it becomes the bracketed label.
+    (r"\(fig\.\)", "(figurative)"),
+    (r"\(lit\. and fig\.\)", "(literal and figurative)"),
+    (r"(\([^()]*?)\bfig\.(?=[^()]*\))", r"\1figurative"),
+    (r"\bfig\.", "(figurative)"),
     # "(lit.)" = literally / literal.
     (r"\(lit\.\)", "(literal)"),
     # "coll." = colloquial.

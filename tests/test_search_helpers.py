@@ -526,6 +526,15 @@ def test_normalize_english_expands_cedict_abbreviations():
     )
 
 
+def test_normalize_english_writes_fig_as_the_figurative_label():
+    """"fig." and "(fig.)" both become "(figurative)"; inside other brackets it is just the word."""
+    assert normalize_english("fig. authentic") == "(figurative) authentic"
+    assert normalize_english("(fig.) to beat around the bush") == "(figurative) to beat around the bush"
+    assert normalize_english("lit. to eat vinegar; fig. to be jealous") == "lit. to eat vinegar; (figurative) to be jealous"
+    assert normalize_english("(lit. and fig.) overnight") == "(literal and figurative) overnight"
+    assert normalize_english("to hit the nail (usu. fig.)") == "to hit the nail (usu. figurative)"
+
+
 def test_simple_form_rejects_sql_and_fts_wildcards():
     """Only plain forms may use the trigram fast path."""
     assert db._simple_form("档案")

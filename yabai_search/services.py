@@ -12,10 +12,10 @@ import copy
 import hashlib
 import json
 import os
-
-
+import re
 import threading
 import time
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -1213,15 +1213,23 @@ def api_search(
             counters["primary_anchor"] = anchor
             entries = []
             pinyin_match = False
-            if db.has_cjk(q) and not quoted:
+            if db.unified_entries_ready():
+                # Every dictionary combined, whatever the search language (maintainer, 2026-12-05): the preview
+                # is the main search's own first tier, so its rows are the top of the full list. Previewing the
+                # language's first dictionary missed words it does not list (後來 showed only 後來的我們 in JP).
+                with pd.stage("db_search"):
+                    entries, pinyin_match = db.search(q, limit, taiwan, part="primary")
+            elif db.has_cjk(q) and not quoted:
                 with pd.stage("db_search"):
                     entries = db.prefix_entries(q, anchor, limit)
             else:
-                # A pinyin query previews the same dictionary: TW -> MOE
-                # readings, ZH -> Chinese Wiktionary. CC-CEDICT is both the EN
-                # default and the fallback when that dictionary has no reading
-                # for the query (English words, for example).
-                if anchor != db.BACKBONE_ANCHOR and not quoted:
+                # A pinyin query previews the main search's own first tier: with the unified table it
+                # covers every dictionary's readings, so the commonest words come first (他 for "ta").
+                # Previewing one dictionary's readings (JP -> Japanese Wiktionary) left out every word that
+                # dictionary lists without a reading: "ta" showed 他们 and 台湾, and 他 only arrived with
+                # the full answer seconds later. Without the unified table the old preview is kept:
+                # TW -> MOE readings, ZH -> Chinese Wiktionary, CC-CEDICT as the fallback.
+                if anchor != db.BACKBONE_ANCHOR and not quoted and not db.unified_entries_ready():
                     with pd.stage("db_search"):
                         entries = db.pinyin_prefix_entries(q, anchor, limit)
                     pinyin_match = bool(entries)
@@ -1433,6 +1441,10 @@ def annotation_with_original_text(payload: bytes, original: str) -> bytes:
     return json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
+# A parsed word made only of digits, ASCII or full-width (3, ２０): looked up as Chinese numerals in _annotate_text.
+_DIGITS_RE = re.compile(r"[0-9０-９]+")
+
+
 @lru_cache(maxsize=32)
 def _annotate_text(text: str) -> tuple[bytes, dict, dict]:
     """Segment `text` and attach dictionary matches. Cached by exact text.
@@ -1516,6 +1528,15 @@ def _annotate_text(text: str) -> tuple[bytes, dict, dict]:
                     entries = look(form) or source(form)
                     if entries:
                         break
+        if not entries and _DIGITS_RE.fullmatch(word):
+            # A number written in digits (後來沉潛了3年 -> 3) is no headword: look up its Chinese numerals
+            # (三, 二十, ...) the way the search does (db._number_query_forms), first form that has an entry.
+            # The token keeps showing the digits; it gets that word's reading and definitions.
+            digits = unicodedata.normalize("NFKC", word)
+            for form in db._number_query_forms(digits)[1:]:
+                entries = look(form) or source(form)
+                if entries:
+                    break
         if (
             not entries
             and len(word) > 1

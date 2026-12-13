@@ -181,11 +181,15 @@ def test_moe_revised_can_supply_a_word_cedict_lacks(search, find_result):
 
 @requires_moe
 def test_taiwan_toggle_uses_moe_readings(search, find_result):
-    """lese finds 垃圾 only when the Taiwan reading toggle is on."""
-    without = search("lese")
-    with_taiwan = search("lese", taiwan="true")
-    assert find_result(without, "垃圾") is None
-    assert find_result(with_taiwan, "垃圾") is not None
+    """A Taiwan main reading matches only with the Taiwan toggle, unless the word lists it as "Also pronounced".
+
+    微信 is Wēi xìn, Taiwan wéi xìn (not listed as an alternate). 垃圾 lists lè sè under "Also pronounced",
+    so Mainland finds it too (maintainer, 2026-12-05).
+    """
+    assert find_result(search("wei2xin4"), "微信") is None
+    assert find_result(search("wei2xin4", taiwan="true"), "微信") is not None
+    assert find_result(search("lese"), "垃圾") is not None
+    assert find_result(search("lese", taiwan="true"), "垃圾") is not None
 
 
 @requires_wiktionary

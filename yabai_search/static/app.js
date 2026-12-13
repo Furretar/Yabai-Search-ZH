@@ -436,13 +436,51 @@ const ANGLE_LABELS = {
     敬: "honorific", 谦: "humble", 婉: "euphemistic", 贬: "derogatory", 外: "foreign loanword", 詈: "abusive",
 };
 const POS_ORDER = Object.values(POS_ENGLISH).filter((name, i, all) => all.indexOf(name) === i);
+// A dated neologism label ("neologism c. 2017", "neologism, attested by 2021") is a note like "neologism".
+const NEOLOGISM_LABEL_RE = /^neologism(?:,?\s+(?:c\.|attested by)\s+\d{4})?$/;
+// Labels CC-CEDICT writes without brackets in front of a clause: "fig. authentic" (stored as "figurative authentic"
+// once "fig." is expanded) and "lit. one palm alone cannot clap". They move behind the clause like a bracketed one.
+const BARE_LABEL_RE = /^(figurative|fig\.|lit\.)\s+(?=\S)/;
+const BARE_LABEL_NAMES = { figurative: "figurative", "fig.": "figurative", "lit.": "literally" };
+
+// A leading bracket part that is a note label (NOTE_LABELS in overrides.py, or a dated neologism).
+function isNoteLabel(part) {
+    return noteLabels.has(part) || NEOLOGISM_LABEL_RE.test(part);
+}
+
+// The label at the start of one clause: a bare one ("lit. X") or a bracketed note label ("(figurative) Y", which
+// CC-CEDICT's "fig." becomes, see NORMALIZE_RULES). Returns the clause without it, or null.
+function clauseLabel(clause) {
+    const bare = clause.match(BARE_LABEL_RE);
+    if (bare) return { text: clause.slice(bare[0].length), label: BARE_LABEL_NAMES[bare[1]] };
+    const open = clause.match(/^\(([^()]*)\)\s+(?=\S)/);
+    if (open && isNoteLabel(open[1].trim().toLowerCase())) return { text: clause.slice(open[0].length), label: open[1].trim() };
+    return null;
+}
+
+// Move leading labels behind their clause. A one-clause definition gets the label as its note; in a definition of
+// several "; " clauses ("lit. X (idiom); (figurative) Y") each label stays with its own clause, written after it in
+// brackets: "X (idiom) (literally); Y (figurative)".
+function moveBareLabels(text) {
+    const clauses = text.split("; ");
+    const moved = clauses.map((clause, i) => {
+        // The first clause's bracketed label was taken already (the loop in parseSense); a bare one was not.
+        const found = i === 0 ? clause.match(BARE_LABEL_RE) && clauseLabel(clause) : clauseLabel(clause);
+        return found || { text: clause, label: "" };
+    });
+    if (!moved.some((clause) => clause.label)) return { text, note: "" };
+    if (moved.length === 1) return { text: moved[0].text, note: moved[0].label };
+    return { text: moved.map((clause) => (clause.label ? `${clause.text} (${clause.label})` : clause.text)).join("; "), note: "" };
+}
 
 // One definition split for display: its subheader (part of speech, "Classifier"), its text, and a note (a leading
-// "(literary)" style label, shown after the text in small muted type).
+// "(literary)" style label, shown after the text in small muted type). `relabeled` is true when a label was moved,
+// so the copy button gives the definition as the dictionary wrote it.
 function parseSense(style, text, anchor = "") {
     let rest = String(text || "");
     let section = "";
     let note = "";
+    let relabeled = false;
     if (style === "part_of_speech") {
         const match = rest.match(/^\(([^()]+)\)\s*([\s\S]*)$/);
         if (match) {
@@ -465,10 +503,19 @@ function parseSense(style, text, anchor = "") {
         for (;;) {
             const open = rest.match(/^\s*\(([^()]*)\)\s*/);
             if (!open) break;
+            const label = open[1].trim();
             const parts = open[1].split(/\s*[;,]\s*|\s+or\s+/i).map((part) => part.trim().toLowerCase()).filter(Boolean);
-            if (!parts.length || !parts.every((part) => noteLabels.has(part))) break;
-            note = note ? `${note}, ${open[1].trim()}` : open[1].trim();
+            // "(lit. and figurative)" and "(neologism, attested by 2021)" are one label each, not a list.
+            const whole = noteLabels.has(label.toLowerCase()) || isNoteLabel(label.toLowerCase());
+            if (!whole && (!parts.length || !parts.every((part) => noteLabels.has(part) || isNoteLabel(part)))) break;
+            note = note ? `${note}, ${label}` : label;
             rest = rest.slice(open[0].length);
+        }
+        const bare = moveBareLabels(rest);
+        if (bare.text !== rest) {
+            relabeled = true;
+            rest = bare.text;
+            if (bare.note) note = note ? `${note}, ${bare.note}` : bare.note;
         }
         const classifier = senseClassifier.has(anchor) && rest.match(/^[Cc]lassifier for\s+([\s\S]*)$/);
         if (classifier) {
@@ -476,7 +523,7 @@ function parseSense(style, text, anchor = "") {
             rest = classifier[1];
         }
     }
-    return { section, text: rest.trim(), note };
+    return { section, text: rest.trim(), note, relabeled: relabeled || Boolean(note) };
 }
 
 // Baidu definitions that only say "same as X" / "also written X" ("同“仔”。", "亦作“仔”。") are not definitions: they name
@@ -909,7 +956,9 @@ if (downloadLogButton) downloadLogButton.addEventListener("click", downloadDebug
 // is: a fast timer that runs off the main thread (so background tabs are not
 // throttled), the clipboardchange event where it exists, and any sign of life
 // from the page (focus, visibility, pointer, key, touch). Each one just asks
-// "did the clipboard change?", and duplicates are dropped.
+// "did the clipboard change?", and duplicates are dropped. Only text copied
+// somewhere else is searched: the first read after the page regains focus
+// searches, while changes seen as the page stays focused were made on the page.
 //
 // Reading the clipboard needs a secure context and permission. Chromium also
 // needs the page focused, so unfocused reads only work where the browser
@@ -930,13 +979,19 @@ let clipboardWorker = null;
 let clipboardWorkerUrl = "";
 let clipboardTimer = 0;
 let clipboardLastDone = 0;
+// Text copied on this page is never searched (maintainer, 2026-12-05: "do not search text I copy on the site").
+// clipboardOwnText is the last text copied here; clipboardAway is true once the page has lost focus (or been
+// hidden) since the last read. A clipboard change seen while the page stayed focused was made here, so it is
+// only recorded; the first read after the page gets focus back is the one that searches what was copied elsewhere.
+let clipboardOwnText = "";
+let clipboardAway = true;
 
 // Phones and tablets: Android Chrome shows a "Paste" bubble for every read, so
 // polling or reading on every tap would spam it (and tapping it for an
 // unchanged clipboard looked like it did nothing). On touch devices the watch
 // only reads when the page comes back to the foreground, at most once per
 // cooldown, and a read the user approved with the bubble is always searched.
-// Text copied on this page is taken from the selection with no prompt at all.
+// Text copied on this page is never searched (clipboardOwnText).
 const clipboardIsTouch =
     typeof window.matchMedia === "function" &&
     window.matchMedia("(pointer: coarse)").matches;
@@ -951,7 +1006,8 @@ async function readClipboardText() {
 
 // Call just before the page puts text on the clipboard for its own copy
 // buttons, so a copied definition is not searched. Selecting text on the page
-// and copying it is not suppressed: that is searched like any other copy.
+// and copying it is not searched either (the copy listener records it, and a
+// change seen while the page stays focused is only recorded).
 function ignoreNextClipboardChange() {
     clipboardSuppressUntil = performance.now() + 1500;
 }
@@ -981,8 +1037,16 @@ async function checkClipboard(fromEvent = false) {
     if (clipboardIsTouch && now - clipboardLastDone < CLIPBOARD_TOUCH_COOLDOWN_MS) return;
     clipboardLastRead = now;
     clipboardReadBusy = true;
+    // Decided before the read: the page has had focus the whole time since the last read.
+    const stayedFocused = document.hasFocus() && !clipboardAway;
     try {
         const value = await readClipboardText();
+        if (document.hasFocus()) clipboardAway = false;
+        // Copied on this page: remember it so it is not searched later either (when focus comes back).
+        if (value && (stayedFocused || value === clipboardOwnText)) {
+            lastClipboardText = value;
+            return;
+        }
         // A read that waited on a paste prompt means the browser needs a tap
         // for every read (Firefox without the testing pref). Stop reading on
         // every timer tick and pointer move, so the prompt is not spammed;
@@ -1092,23 +1156,28 @@ if (autoClipboardToggle) {
     window.addEventListener("pageshow", checkNow);
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") checkNow();
+        else clipboardAway = true;
     });
-    if (clipboardIsTouch) {
-        // Copying on this page: read the selection directly, no paste bubble.
-        for (const type of ["copy", "cut"]) {
-            document.addEventListener(
-                type,
-                () => {
-                    if (!state.autoClipboard) return;
-                    const text = (window.getSelection()?.toString() || "").trim();
-                    if (!text) return;
-                    lastClipboardText = text;
-                    searchClipboardValue(text);
-                },
-                true
-            );
-        }
-    } else {
+    // Leaving the page: whatever is copied from now on was copied elsewhere.
+    window.addEventListener("blur", () => {
+        clipboardAway = true;
+    });
+    window.addEventListener("pagehide", () => {
+        clipboardAway = true;
+    });
+    // Copying on this page (any device): record the text, never search it. A window listener in the bubble phase
+    // runs after the page's own copy handler, so it sees the text that handler put on the clipboard (furigana
+    // removed); the selection is the fallback.
+    for (const type of ["copy", "cut"]) {
+        window.addEventListener(type, (event) => {
+            const data = event.clipboardData ? event.clipboardData.getData("text/plain") : "";
+            const text = (data || window.getSelection()?.toString() || "").trim();
+            if (!text) return;
+            clipboardOwnText = text;
+            lastClipboardText = text;
+        });
+    }
+    if (!clipboardIsTouch) {
         document.addEventListener("focusin", checkNow);
         // Any sign of life from the page. Passive and rate-limited by the gap.
         for (const type of [
@@ -1116,19 +1185,6 @@ if (autoClipboardToggle) {
             "touchstart", "wheel", "scroll", "resize", "online",
         ]) {
             window.addEventListener(type, pollClipboard, { passive: true, capture: true });
-        }
-        // Copying on this page: the clipboard updates just after the event, so
-        // check a few times right away instead of waiting for the next tick.
-        for (const type of ["copy", "cut"]) {
-            document.addEventListener(
-                type,
-                () => {
-                    for (const delay of [0, 40, 120, 300]) {
-                        window.setTimeout(checkNow, delay);
-                    }
-                },
-                true
-            );
         }
     }
     // Where the browser has a real clipboard-change event, use it.
@@ -2357,7 +2413,7 @@ function definitionBody(source, taiwanRefs, copy) {
                 const shown = first ? variantGroupReading(group, first) : groupReading(group) || copy.reading;
                 // The page moves a label such as "(figurative)" behind the definition as a small note; the copy keeps
                 // the definition as the dictionary wrote it, label first.
-                const copied = item.note && item.original ? String(item.original).trim() : text;
+                const copied = item.relabeled && item.original ? String(item.original).trim() : text;
                 // A switch on Both: the copy carries both pairs, "sù zhì (sù zhí)" and "素质 (素質)", like the headword.
                 const altShown = alt ? variantGroupReading(group, alt) : "";
                 const firstWord = first ? first.form : copy.word;
@@ -4025,6 +4081,13 @@ function matchTier(entry, query) {
     const reading = toToneless(shown || "");
     if (reading === key) return 2;
     if (reading.startsWith(key)) return 3;
+    // The search also matches the "Also pronounced" readings ("lese" finds 垃圾 through lè sè), so they count as the
+    // row's own here too, as in the server's rank_by_category.
+    const alternates = (entry.alternate_readings || []).map((alt) => toToneless(alt));
+    if (!isWildcardQuery(text)) {
+        if (alternates.includes(key)) return 2;
+        if (alternates.some((alt) => alt.startsWith(key))) return 3;
+    }
     if (reading.includes(key)) return 4;
     return null;
 }
@@ -4282,15 +4345,31 @@ function render(entries, query) {
 
     let hasEntry = false;
     let lastTier = 0;
+    // True right after the "Other Dictionaries" heading: its line is already the separator above the next row.
+    let separatorDone = false;
     const appendEntry = (entry) => {
         const tier = entryTier(entry, query);
         // The separator below a row shows that row's tier. Using the highest
         // tier so far breaks at the category boundary, where the tier can go
         // back down (category 1 tier 3 -> category 2 tier 1).
-        if (hasEntry) addEntrySeparator(lastTier);
+        if (hasEntry && !separatorDone) addEntrySeparator(lastTier);
+        separatorDone = false;
         results.append(entryRow(entry));
         hasEntry = true;
         lastTier = tier;
+    };
+    // The "Other Dictionaries" heading. Its yellow line IS the separator below the last main row (maintainer,
+    // 2026-12-05: one line, yellow, the tier colour on hover), so no second separator follows the heading.
+    const appendOtherHeading = () => {
+        if (hasEntry) {
+            addEntrySeparator(lastTier);
+            results.lastElementChild.classList.add("other-separator");
+            separatorDone = true;
+        }
+        const heading = document.createElement("p");
+        heading.className = "other-heading";
+        heading.textContent = "Other Dictionaries";
+        results.append(heading);
     };
 
     try {
@@ -4303,10 +4382,7 @@ function render(entries, query) {
             let headingShown = false;
             for (const entry of merged) {
                 if (!headingShown && entryCategory(entry) === 2) {
-                    const heading = document.createElement("p");
-                    heading.className = "other-heading";
-                    heading.textContent = "Other Dictionaries";
-                    results.append(heading);
+                    appendOtherHeading();
                     headingShown = true;
                 }
                 appendEntry(entry);
@@ -4333,10 +4409,7 @@ function render(entries, query) {
             let otherHeadingShown = false;
             for (const entry of ordered) {
                 if (!otherHeadingShown && otherSet.has(entry)) {
-                    const heading = document.createElement("p");
-                    heading.className = "other-heading";
-                    heading.textContent = "Other Dictionaries";
-                    results.append(heading);
+                    appendOtherHeading();
                     otherHeadingShown = true;
                 }
                 appendEntry(entry);

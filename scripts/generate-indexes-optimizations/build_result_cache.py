@@ -113,19 +113,33 @@ def _start() -> None:
     result_cache.SHIPPED_PATH = Path("/nonexistent/result_cache_shipped.sqlite")
 
 
-def _run(job: tuple[int, str, str, str]) -> tuple[int, list]:
+def _run(job: tuple[int, str, str, str, bool]) -> tuple[int, str, str, float, list, str]:
+    """One search in a worker: (rank, query, lang, seconds it took, captured lists, error or "")."""
     from yabai_search import expensive_search_cache as result_cache, services  # noqa: PLC0415
 
-    rank, query, lang, dicts = job
+    rank, query, lang, dicts, taiwan = job
+    lang = f"{lang}+TW" if taiwan else lang  # only for the progress lines; the search gets the bare code below
     result_cache.capture.clear()
+    started = time.perf_counter()
+    error = ""
     try:
         services.api_search(
-            services.HeaderBag(), q=query, limit=25, taiwan=False, offset=0, part="all",
-            lang=lang, dicts=dicts,
+            services.HeaderBag(), q=query, limit=25, taiwan=taiwan, offset=0, part="all",
+            lang=lang.removesuffix("+TW"), dicts=dicts,
         )
     except Exception as exc:  # noqa: BLE001  (one bad query must not stop the build)
-        print(f"  skipped {query!r} ({lang}): {exc!r}", flush=True)
-    return rank, list(result_cache.capture)
+        error = repr(exc)
+    return rank, query, lang, time.perf_counter() - started, list(result_cache.capture), error
+
+
+def _clock(seconds: float) -> str:
+    """12s, 3m05s, 1h02m."""
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
 
 
 def main() -> None:
@@ -156,20 +170,40 @@ def main() -> None:
     from yabai_search import expensive_search_cache as result_cache, services  # noqa: PLC0415
     from yabai_search.default_config import DEFAULTS  # noqa: PLC0415
 
+    print(f"version {services.search_version()}; collecting queries (--chars {args.chars}) ...", flush=True)
+    collect_started = time.time()
     words = queries(args.chars)
+    print(f"  {len(words):,} candidate queries in {time.time() - collect_started:.1f}s", flush=True)
+    # Every search language, with the Taiwan reading toggle off and on: the toggle is part of the cache key, so
+    # a list built without it was never used by someone searching with Taiwan readings ("ta" took seconds there).
     jobs = [
-        (rank, word, lang, ",".join(DEFAULTS[lang]))
+        (rank, word, lang, ",".join(DEFAULTS[lang]), taiwan)
         for lang in ("EN", "ZH", "TW", "JP")
+        for taiwan in (False, True)
         for word, rank in words
     ]
     jobs.sort(key=lambda job: job[0])   # most searched first
     if args.scope == "slow":
         # The one- and two-letter pinyin starts, and the commonest single characters: with every Wikipedia and
         # Baidu title in the index a common character matches over 100,000 rows (5-10 s cold).
-        chars = [job for job in jobs if len(job[1]) == 1 and CJK_RE.fullmatch(job[1])][: args.slow_chars * 4 * 2]
+        chars = [job for job in jobs if len(job[1]) == 1 and CJK_RE.fullmatch(job[1])][: args.slow_chars * 4 * 2 * 2]
         jobs = [job for job in jobs if re.fullmatch(r"[a-z]{1,2}", job[1])] + chars
     else:
         jobs = jobs[: args.searches]
+    # What is about to run, so a long build can be judged from its first lines.
+    by_lang: dict[str, int] = {}
+    pinyin_starts = sum(1 for job in jobs if re.fullmatch(r"[a-z]{1,2}", job[1]))
+    for job in jobs:
+        lang = f"{job[2]}+TW" if job[4] else job[2]  # +TW: with the Taiwan reading toggle
+        by_lang[lang] = by_lang.get(lang, 0) + 1
+    print(
+        f"scope {args.scope}: {len(jobs):,} searches "
+        f"({pinyin_starts:,} one/two-letter pinyin starts, {len(jobs) - pinyin_starts:,} other), "
+        f"per language {', '.join(f'{lang} {count:,}' for lang, count in by_lang.items())}; "
+        f"{args.jobs} workers at nice 19, keep lists >= {args.min_ms:.0f} ms, budget {args.max_mb:.0f} MB",
+        flush=True,
+    )
+    print("  each line: done/total  query  language  seconds  lists kept  elapsed  remaining (estimate)", flush=True)
     started = time.time()
     temp = result_cache.SHIPPED_PATH.with_suffix(".tmp")
     temp.parent.mkdir(parents=True, exist_ok=True)
@@ -184,24 +218,49 @@ def main() -> None:
     out.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     out.execute("INSERT INTO meta VALUES ('version', ?)", (services.search_version(),))
     kept = 0
+    kept_bytes = 0
+    failed = 0
+    slowest: list[tuple[float, str, str]] = []  # (seconds, query, lang), the 5 slowest so far
+    print(f"starting {args.jobs} workers (each loads the search code and data first) ...", flush=True)
+    # chunksize 1: a worker reports each search as it finishes, so the lines below come steadily.
     with multiprocessing.Pool(args.jobs, initializer=_start) as pool:
-        for done, (rank, rows) in enumerate(pool.imap_unordered(_run, jobs, chunksize=8), start=1):
-            for digest, seconds, query, blob in rows:
+        for done, (rank, query, lang, took, rows, error) in enumerate(
+            pool.imap_unordered(_run, jobs, chunksize=1), start=1
+        ):
+            for digest, seconds, list_query, blob in rows:
                 out.execute(
                     "INSERT OR REPLACE INTO results (key, at, seconds, query, size, body, rank) "
                     "VALUES (?,?,?,?,?,?,?)",
-                    (digest, time.time(), seconds, query, len(blob), blob, rank),
+                    (digest, time.time(), seconds, list_query, len(blob), blob, rank),
                 )
                 kept += 1
-            if done % 2000 == 0:
+                kept_bytes += len(blob)
+            slowest = sorted(slowest + [(took, query, lang)], reverse=True)[:5]
+            elapsed = time.time() - started
+            remaining = elapsed / done * (len(jobs) - done)
+            status = f"FAILED {error}" if error else f"{len(rows)} kept"
+            failed += bool(error)
+            print(
+                f"  {done:>5,}/{len(jobs):,}  {query!r:8} {lang}  {took:6.2f}s  {status}  "
+                f"elapsed {_clock(elapsed)}  remaining ~{_clock(remaining)}",
+                flush=True,
+            )
+            if done % 25 == 0 or done == len(jobs):
                 out.commit()
-                print(f"  {done:,}/{len(jobs):,} searches, {kept:,} kept", flush=True)
+                print(
+                    f"  -- {done:,}/{len(jobs):,} ({done / len(jobs):.0%}): {kept:,} lists, "
+                    f"{kept_bytes / 1e6:.1f} MB, {failed} failed; slowest: "
+                    + ", ".join(f"{q!r} {lg} {s:.1f}s" for s, q, lg in slowest),
+                    flush=True,
+                )
     out.commit()
     # Keep the most searched lists that fit the size budget: they are the ones worth shipping.
     budget = int(args.max_mb * 1024 * 1024)
     total = out.execute("SELECT COALESCE(SUM(size), 0) FROM results").fetchone()[0]
     dropped = 0
+    print(f"size: {total / 1e6:.1f} MB of lists, budget {budget / 1e6:.0f} MB", flush=True)
     if total > budget:
+        print("  over budget: dropping the least searched lists ...", flush=True)
         for rowid, size in out.execute(
             "SELECT rowid, size FROM results ORDER BY rank DESC, seconds DESC"
         ).fetchall():
@@ -211,14 +270,15 @@ def main() -> None:
             if total <= budget:
                 break
         out.commit()
+        print(f"  dropped {dropped:,} lists; compacting the file (VACUUM) ...", flush=True)
         out.execute("VACUUM")
     kept -= dropped
     out.close()
     os.replace(temp, result_cache.SHIPPED_PATH)
     size = result_cache.SHIPPED_PATH.stat().st_size / 1e6
     print(
-        f"result cache: {kept:,} lists from {len(jobs):,} searches, "
-        f"{size:.0f} MB, {time.time() - started:.0f} s"
+        f"result cache: {kept:,} lists from {len(jobs):,} searches ({failed} failed), "
+        f"{size:.0f} MB, {_clock(time.time() - started)}"
     )
 
 

@@ -170,12 +170,13 @@ tick();
 """
 
 # Same-origin harness for the definition copy button: intercept the clipboard
-# write and report the text, so the test can check that zhuyin is used.
-COPY_HARNESS = """<!doctype html>
+# write and report the text, so the test can check what is copied. __PATH__ is the word page,
+# __WORD__ the headword and __NEEDLE__ text of the definition line whose button is clicked.
+COPY_HARNESS_TEMPLATE = """<!doctype html>
 <meta charset="utf-8">
 <title>definition copy harness</title>
 <iframe id="app"
-        src="/word/%E7%9B%B4?script=traditional&tone=1&phonetic=zhuyin&taiwan=0&custom=0&compact=1&lang=EN"
+        src="__PATH__?script=traditional&tone=1&phonetic=zhuyin&taiwan=0&custom=0&compact=1&lang=EN"
         style="width:900px;height:800px"></iframe>
 <pre id="out">pending</pre>
 <script>
@@ -190,11 +191,11 @@ function tick() {
         const loaded = doc && !doc.documentElement.classList.contains("initial-search-pending");
         if (loaded) {
             const row = [...doc.querySelectorAll(".entry")].find(
-                (entry) => (entry.querySelector(".hanzi")?.textContent || "").includes("直")
+                (entry) => (entry.querySelector(".hanzi")?.textContent || "").includes("__WORD__")
             );
             if (row) {
                 const line = [...row.querySelectorAll(".def-source-line")].find(
-                    (node) => node.textContent.includes("Flame Emperors")
+                    (node) => node.textContent.includes("__NEEDLE__")
                 );
                 if (line) {
                     const count = doc.querySelector(".results-count");
@@ -224,6 +225,17 @@ tick();
 </script>
 """
 
+
+def _copy_harness(path: str, word: str, needle: str) -> str:
+    return COPY_HARNESS_TEMPLATE.replace("__PATH__", path).replace("__WORD__", word).replace("__NEEDLE__", needle)
+
+
+# 直: zhuyin for the reading and for the inline annotations.
+COPY_HARNESS = _copy_harness("/word/%E7%9B%B4", "直", "Flame Emperors")
+# 如假包換: CC-CEDICT's "fig. authentic" is shown as "authentic" plus a small "figurative" note, and copied as
+# the label first, "(figurative) authentic".
+COPY_FIG_HARNESS = _copy_harness("/word/%E5%A6%82%E5%81%87%E5%8C%85%E6%8F%9B", "如", "authentic")
+
 # The wrapper adds the same-origin harness pages ahead of the Django app. It is
 # a WSGI application so gunicorn can serve it exactly like yabai_site.wsgi. It
 # lives in a temporary file only while the browser tests run.
@@ -233,11 +245,13 @@ from yabai_site.wsgi import application as django_app
 HARNESS = {harness}
 MERGE_HARNESS = {merge_harness}
 COPY_HARNESS = {copy_harness}
+COPY_FIG_HARNESS = {copy_fig_harness}
 
 PAGES = {{
     "/__furigana_test__": HARNESS,
     "/__merge_test__": MERGE_HARNESS,
     "/__copy_test__": COPY_HARNESS,
+    "/__copy_fig_test__": COPY_FIG_HARNESS,
 }}
 
 
@@ -292,6 +306,7 @@ def search_server():
             harness=repr(HARNESS),
             merge_harness=repr(MERGE_HARNESS),
             copy_harness=repr(COPY_HARNESS),
+            copy_fig_harness=repr(COPY_FIG_HARNESS),
         ),
         encoding="utf-8",
     )
@@ -479,6 +494,13 @@ def test_definition_copy_converts_pinyin_to_zhuyin(search_server, tmp_path):
     assert "神農|神农[ㄕㄣˊ ㄋㄨㄥˊ]" in text
     assert "[Yan2 di4]" not in text
     assert "[Shen2 nong2]" not in text
+
+
+def test_definition_copy_keeps_the_figurative_label_first(search_server, tmp_path):
+    """如假包換 shows "authentic" with a small "figurative" note; the copy is reading, word, then the definition
+    as the dictionary writes it, label first (CC-CEDICT "fig." is normalized to "(figurative)")."""
+    report = _dump_report(f"{search_server}/__copy_fig_test__", tmp_path)
+    assert report["text"] == "ㄖㄨˊ ㄐㄧㄚˇ ㄅㄠ ㄏㄨㄢˋ\n如假包換\n(figurative) authentic"
 
 
 def test_details_page_uses_the_results_slot_for_a_details_label(search_server, tmp_path):

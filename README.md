@@ -92,7 +92,7 @@ The 6 tiers are:
 2. Results that start with your search query
 3. Results that contain your query somewhere inside
 4. Matches with the only listed reading in another language (i.e. Shanghainese, Wu, Xiang)
-5. All words from Wiktionary with a reading but no definition
+5. All words from Wiktionary and Baidu with a reading but no definition
 6. All words with no reading and no definition
 
 The separator line below each entry will glow a certain color when hovered according to which tier it is. I implemented this to help debug but I thought it looked nice so I kept it. The colors in order are red, yellow, green, blue, purple, pink. Wildcard searches with Chinese characters use the same colors (see Wildcard below); pinyin wildcard searches are all red.
@@ -125,6 +125,8 @@ All syllable combinations will be matched. For example, `dangan` will match both
 You can also specify tones for specific characters, i.e. `shi4shi` will return any results for shi4 with any tone shi after it.
 
 Tone-insensitive entries are shown in a `Fuzzy match` section below the main results, both when the tonal search finds nothing and alongside tonal results.
+
+Readings listed in the `Also pronounced:` notes are also matched when searching.
 
 #### Zhuyin / Bopomofo
 

@@ -903,6 +903,6 @@ def test_bottom_separator_is_inert_while_nothing_is_displayed():
 def test_copy_button_copies_the_definition_as_written_when_a_label_was_moved():
     """"(figurative) to create" is shown as "to create" plus a small "figurative" note; copying gives the original."""
     js = (ROOT / "yabai_search/static/app.js").read_text(encoding="utf-8")
-    assert 'const copied = item.note && item.original ? String(item.original).trim() : text;' in js
+    assert 'const copied = item.relabeled && item.original ? String(item.original).trim() : text;' in js
     # The button receives the copied text, not the shortened display text.
     assert "                        copied,\n                        shown\n" in js

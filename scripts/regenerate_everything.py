@@ -52,6 +52,8 @@ class Step:
 
 # In dependency order. `probe` (below) knows how to tell whether each is current.
 STEPS: list[Step] = [
+    # Before entries: build_entries.py copies every row's Taiwan reading into the search table.
+    Step("taiwan_readings", "build_taiwan_readings.py", "the Taiwan reading of every dictionary row", [OUT / "taiwan_readings.sqlite"]),
     Step("entries", "build_entries.py", "the unified backbone: CEDICT's tables plus a row per (word, reading) of every other dictionary", [OUT / "entries.sqlite"]),
     Step("head_grams", "build_head_grams.py", "character-gram index of every headword (exact negative filter)", [OUT / "head_grams.sqlite"]),
     Step("source_gloss", "build_source_gloss.py", "the gloss text of every source, for definition search", [OUT / "source_gloss.sqlite"]),
@@ -59,7 +61,6 @@ STEPS: list[Step] = [
     Step("english_words", "import_english_words.py", "every English word in the definitions (the 'search the English word' hint)", [OUT / "english_words.sqlite"]),
     Step("gram_words", "import_gram_words.py", "gram index of headwords (exact negative filter)", [OUT / "gram_words.sqlite"]),
     Step("definition_grams", "import_definition_grams.py", "gram index of definitions (exact negative filter)", [OUT / "definition_grams.sqlite"]),
-    Step("taiwan_readings", "build_taiwan_readings.py", "the Taiwan reading of every dictionary row", [OUT / "taiwan_readings.sqlite"]),
     Step("main_readings", "build_main_readings.py", "the fixed main reading and Taiwan reading of every headword", [OUT / "main_readings.sqlite"]),
     Step("alternate_readings", "build_alternate_readings.py", "alternate pronunciations from CC-CEDICT, Wiktionary and MOE", [OUT / "alternate_readings.sqlite"]),
     Step("headwords", "build_headwords.py", "frequency rank and HSK level of every word form", [OUT / "headwords.sqlite"]),

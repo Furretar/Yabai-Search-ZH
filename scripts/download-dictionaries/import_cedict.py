@@ -471,8 +471,28 @@ def build(source: Path, db_path: Path, limit: int | None) -> None:
         "INSERT INTO entries_fts_trigram(rowid, english_normalized, pinyin_toneless) "
         "SELECT id, english_normalized, pinyin_toneless FROM entries"
     )
-    # The frequency rank column (corpus_freq_rank) is filled by import_corpus_freq.py, which the
-    # importers run after this one; the old SUBTLEX-based freq_rank column stays empty.
+    # The frequency rank column (corpus_freq_rank) comes from corpus_freq.sqlite (built by import_corpus_freq.py).
+    # Fill it here from the existing list: without it a re-import left entries one column short and
+    # build_entries.py failed ("table entries has 10 columns but 11 values were supplied"). The old SUBTLEX-based
+    # freq_rank column stays empty.
+    freq_db = db_path.parent / "corpus_freq.sqlite"
+    if freq_db.exists():
+        print("filling corpus_freq_rank from corpus_freq.sqlite...")
+        connection.execute("ALTER TABLE entries ADD COLUMN corpus_freq_rank INTEGER")
+        connection.execute("ATTACH DATABASE ? AS freqdb", (str(freq_db),))
+        connection.execute(
+            "UPDATE entries SET corpus_freq_rank = COALESCE("
+            "    (SELECT rank FROM freqdb.freq WHERE word = entries.simplified),"
+            "    (SELECT rank FROM freqdb.freq WHERE word = entries.traditional)"
+            ")"
+        )
+        connection.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('corpus_freq_rank', '1')")
+        connection.commit()
+        connection.execute("DETACH DATABASE freqdb")
+        filled = connection.execute("SELECT COUNT(*) FROM entries WHERE corpus_freq_rank IS NOT NULL").fetchone()[0]
+        print(f"filled corpus_freq_rank for {filled:,} entries")
+    else:
+        print("corpus_freq.sqlite missing: run import_corpus_freq.py to fill corpus_freq_rank")
     connection.commit()
     count = connection.execute("SELECT count(*) FROM entries").fetchone()[0]
     # VACUUM repacks the file compactly and reclaims unused space.

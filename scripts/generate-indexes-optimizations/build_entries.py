@@ -49,6 +49,44 @@ def frequency_ranks() -> dict[str, int]:
         connection.close()
 
 
+def add_taiwan_columns(connection: sqlite3.Connection) -> None:
+    """Store every row's Taiwan reading beside its own: tw_pinyin, tw_numeric, tw_toneless.
+
+    The same columns, index and trigram index as the row's own reading (pinyin, pinyin_numeric, pinyin_toneless),
+    so the search runs one query for either region and only swaps the column names (db._reading_columns): a
+    search with the Taiwan toggle is as fast as one without. Read from taiwan_readings.sqlite (built first by
+    regenerate_everything.py); a row it has no Taiwan reading for keeps its own reading, as the page shows it.
+    """
+    started = time.time()
+    for column in ("tw_pinyin", "tw_numeric", "tw_toneless"):
+        connection.execute(f"ALTER TABLE entries ADD COLUMN {column} TEXT")
+    if db.TAIWAN_DB_PATH.exists():
+        connection.execute("ATTACH DATABASE ? AS tw", (str(db.TAIWAN_DB_PATH),))
+        # The join the search used to do per query (db._tw_entries_from): the row's dictionary, headword and reading.
+        connection.execute(
+            "UPDATE entries SET (tw_pinyin, tw_numeric, tw_toneless) = ("
+            "    SELECT tw_reading, tw_numeric, tw_toneless FROM tw.readings"
+            "    WHERE tw_source = entries.source AND tw_word = entries.traditional AND tw_mainland = entries.pinyin"
+            "    LIMIT 1)"
+        )
+        connection.commit()
+        connection.execute("DETACH DATABASE tw")
+    else:
+        print("taiwan_readings.sqlite missing: the Taiwan columns repeat each row's own reading")
+    connection.execute(
+        "UPDATE entries SET tw_pinyin = pinyin, tw_numeric = pinyin_numeric, tw_toneless = pinyin_toneless "
+        "WHERE tw_pinyin IS NULL"
+    )
+    connection.execute("CREATE INDEX idx_entries_tw_toneless ON entries(tw_toneless)")
+    connection.execute(
+        "CREATE VIRTUAL TABLE entries_fts_trigram_tw USING fts5("
+        "tw_toneless, content='entries', content_rowid='id', tokenize='trigram')"
+    )
+    connection.execute("INSERT INTO entries_fts_trigram_tw(entries_fts_trigram_tw) VALUES('rebuild')")
+    changed = connection.execute("SELECT count(*) FROM entries WHERE tw_toneless <> pinyin_toneless").fetchone()[0]
+    print(f"Taiwan reading columns: {changed:,} rows read differently in Taiwan ({time.time() - started:.1f}s)")
+
+
 def build(output: Path) -> None:
     started = time.time()
     temporary = output.with_name(output.name + ".tmp")
@@ -146,6 +184,7 @@ def build(output: Path) -> None:
     connection.execute("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
     connection.execute("INSERT INTO entries_fts_trigram(entries_fts_trigram) VALUES('rebuild')")
     connection.execute("CREATE INDEX IF NOT EXISTS idx_entries_source ON entries(source)")
+    add_taiwan_columns(connection)
     connection.execute("INSERT OR REPLACE INTO meta VALUES ('signature', ?)", (db.entries_signature(),))
     connection.execute("INSERT OR REPLACE INTO meta VALUES ('unified_rows', ?)", (str(len(rows)),))
     connection.commit()

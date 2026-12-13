@@ -354,7 +354,8 @@ def test_fuzzy_results_are_paged_after_official_results(search):
     assert last["offset"] == last_offset
     assert last["total"] == total
     assert last["fuzzy"]
-    assert len(last["results"]) + len(last["fuzzy"]) <= 25
+    # Pages hold whole headword groups: a group with two spellings (平生莫做虧心事... 吃/喫) is one of the 25.
+    assert len({entry["simplified"] for entry in last["results"]}) + len(last["fuzzy"]) <= 25
 
 
 def test_old_variant_is_an_other_form_not_a_result(search):
@@ -1081,3 +1082,38 @@ def test_star_puts_the_selected_dictionarys_words_first(search):
     for entry in data["results"]:
         anchors = {block["anchor"] for block in entry.get("definitions", [])}
         assert "baidu" in anchors, entry["simplified"]
+
+
+@requires_zh_sources
+def test_word_without_a_listed_reading_gets_no_made_up_reading(search):
+    """No reading is composed from the characters (maintainer, 2026-12-05): a bare Baidu headword shows none,
+    and the words that have a reading rank above it (tier 5 before tier 6)."""
+    data = search("醞釀", merge="1", dicts="cedict,wiktionary,moe_revised,ja_ai")
+    rows = {entry["traditional"]: entry for entry in data["results"]}
+    assert rows["醞釀腹稿"]["pinyin"] == ""
+    assert rows["醞釀腹稿"]["tier"] == 6
+    tiers = [entry["tier"] for entry in data["results"] if entry.get("category") == 2]
+    assert tiers == sorted(tiers)
+
+
+@pytest.mark.parametrize("taiwan", ["false", "true"])
+@pytest.mark.parametrize("query, first", [("ta", "他"), ("後來", "後來")])
+def test_preview_searches_every_dictionary(search, taiwan, query, first):
+    """The fast first tier (part=primary) is the main search's own first tier over every dictionary, whatever the
+    language: with JP it previewed Japanese Wiktionary only, so "ta" showed 他们 and 他 came seconds later."""
+    params = {"part": "primary", "lang": "JP", "merge": "1", "dicts": "jpwiktionary,ja_ai", "taiwan": taiwan}
+    preview = search(query, **params)
+    assert preview["results"][0]["traditional"] == first
+    full = search(query, **{key: value for key, value in params.items() if key != "part"})
+    assert full["results"][0]["traditional"] == first
+
+
+def test_taiwan_readings_are_columns_of_the_search_table():
+    """The Taiwan toggle reads pregenerated columns of the same table, so it runs the same queries as Mainland."""
+    from yabai_search import db
+
+    if not db.unified_entries_ready():
+        pytest.skip("unified search table not built")
+    assert db._entries_have_taiwan()
+    assert db._reading_columns(True)["toneless"] == "tw_toneless"
+    assert db._reading_columns(False)["toneless"] == "pinyin_toneless"

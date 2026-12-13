@@ -2093,6 +2093,27 @@ html.theme-light .defs {
     color: var(--accent);
 }
 
+/* After main results the "Other Dictionaries" line is the separator below the last main row (app.js
+   appendOtherHeading): one line, yellow at rest and that row's tier colour on hover, in the heading's old place. */
+.entry-separator.other-separator {
+    margin-top: calc(1.5rem - 3px);
+}
+
+.entry-separator.other-separator::before {
+    background: var(--accent);
+}
+
+.entry-separator.other-separator:hover::before {
+    background: var(--tier-color, var(--accent));
+    box-shadow: 0 0 9px 1px var(--tier-color, var(--accent));
+}
+
+.entry-separator.other-separator + .other-heading {
+    margin-top: 0;
+    padding-top: calc(.75rem - 4px);
+    border-top: 0;
+}
+
 /* Description shown under the search bar. */
 .tagline {
     text-align: left;

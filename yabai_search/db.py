@@ -1823,6 +1823,10 @@ def connect() -> sqlite3.Connection:
                 connection.execute("ATTACH DATABASE ? AS wordfreq", (str(FREQ_DB_PATH),))
             if "tw" not in attached and TAIWAN_DB_PATH.exists():
                 connection.execute("ATTACH DATABASE ? AS tw", (str(TAIWAN_DB_PATH),))
+            # The "Also pronounced" readings, so a pinyin search can match them (_alternate_search_on).
+            if "alt" not in attached and ALTERNATE_READINGS_DB_PATH.exists():
+                connection.execute("ATTACH DATABASE ? AS alt", (str(ALTERNATE_READINGS_DB_PATH),))
+            connection._yabai_alt = "alt" in attached or ALTERNATE_READINGS_DB_PATH.exists()
         connection._yabai_attached = True
     return connection
 
@@ -2169,6 +2173,45 @@ def _taiwan_has_trigram() -> bool:
     return _taiwan_trigram_cache
 
 
+_entries_taiwan_cache: bool | None = None
+
+
+def _entries_have_taiwan() -> bool:
+    """True when the search table carries every row's Taiwan reading (build_entries.add_taiwan_columns).
+
+    Then a search with the Taiwan toggle reads those columns instead of joining taiwan_readings.sqlite per query.
+    """
+    global _entries_taiwan_cache
+    if _entries_taiwan_cache is None:
+        found = False
+        if unified_entries_ready():
+            connection = _connect(ENTRIES_DB_PATH)
+            try:
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(entries)")}
+                found = "tw_toneless" in columns and connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name = 'entries_fts_trigram_tw'"
+                ).fetchone() is not None
+            finally:
+                connection.close()
+        _entries_taiwan_cache = found
+    return _entries_taiwan_cache
+
+
+def _reading_columns(taiwan: bool) -> dict[str, str | None]:
+    """The columns of the reading a search matches, for its region: the one place the region is decided.
+
+    marked / numeric / toneless are the row's reading in tone marks, tone numbers and plain letters (the search
+    key); trigram is the full-text table that answers "contains" over the toneless column (None without one).
+    Mainland reads the row's own reading, the Taiwan toggle its pregenerated Taiwan reading: the same SQL either
+    way, so neither region is slower. Without the Taiwan columns the caller keeps the old per-query join.
+    """
+    if taiwan and _entries_have_taiwan():
+        return {"marked": "tw_pinyin", "numeric": "tw_numeric", "toneless": "tw_toneless",
+                "trigram": "entries_fts_trigram_tw"}
+    return {"marked": "pinyin", "numeric": "pinyin_numeric", "toneless": "pinyin_toneless",
+            "trigram": "entries_fts_trigram" if _has_cedict_trigram() else None}
+
+
 # FROM clause that gives every CEDICT row its prefilled Taiwan reading. The
 # columns are prefixed tw_ so they never clash with those of `entries`.
 def _tw_entries_from() -> tuple[str, str]:
@@ -2357,6 +2400,8 @@ def entries_signature() -> str:
         _json.dumps(_SOURCE_SCANS, sort_keys=True, ensure_ascii=False),
         f"cedict={_file_change_stamp(DB_PATH)}",
         f"freq={_file_change_stamp(FREQ_DB_PATH)}",
+        # Every row's Taiwan reading is copied into the table (build_entries.add_taiwan_columns).
+        f"taiwan={_file_change_stamp(TAIWAN_DB_PATH)}",
     ]
     for source in _SOURCE_QUERIES:
         parts.append(f"{source['anchor']}={_file_change_stamp(source['database'])}")
@@ -3484,23 +3529,6 @@ def _annotate_gloss(text: str) -> str:
     return _GLOSS_WORD_RE.sub(replace, text)
 
 
-def _compose_pinyin(word: str) -> str:
-    """Build a reading from the per-character MOE readings, when unambiguous.
-
-    Used only when no source gives the whole word a reading (e.g. a Wiktionary
-    headword). If any character has zero or several readings, the result would be
-    a guess, so "" is returned instead.
-    """
-    char_map = _moe_char_map()
-    syllables: list[str] = []
-    for char in word:
-        options = char_map.get(char, [])
-        if len(options) != 1:
-            return ""
-        syllables.append(options[0])
-    return " ".join(syllables)
-
-
 # Dungan readings are stored as a Cyrillic spelling plus a Latin romanization
 # and tone numerals: "җигуанзыхуар (jiguanzɨhuar, I-I-I-I)".
 _DUNGAN_READING_RE = re.compile(r"\(([^,()]+),\s*([IVX]+(?:[-\s]+[IVX]+)*)\)")
@@ -3679,7 +3707,8 @@ def alternate_readings_signature() -> str:
     import inspect
 
     builder = Path(__file__).resolve().parents[1] / "scripts" / "generate-indexes-optimizations" / "build_alternate_readings.py"
-    parts = [_file_change_stamp(path) for path in (DB_PATH, WIKTIONARY_DB_PATH, MOE_DB_PATH)]
+    # taiwan_readings decides each reading's search region (build_alternate_readings.regions()).
+    parts = [_file_change_stamp(path) for path in (DB_PATH, WIKTIONARY_DB_PATH, MOE_DB_PATH, TAIWAN_DB_PATH)]
     parts.append(inspect.getsource(reading_key))
     parts.append(inspect.getsource(_alternate_reading_key))
     parts.append(Path(__file__).with_name("pinyin.py").read_text(encoding="utf-8"))
@@ -3702,22 +3731,122 @@ def _alternate_readings_ok() -> bool:
     return bool(row and row[0] == alternate_readings_signature())
 
 
-def _attach_alternate_readings(entries: list[dict]) -> None:
-    """Read the precomputed, dictionary-independent alternate pronunciations in batches."""
-    words = sorted({entry[key] for entry in entries for key in ("traditional", "simplified") if entry.get(key)})
-    if not words or not _alternate_readings_ok():
-        return
+def _alternate_readings_of(words: list[str], taiwan: bool | None = None) -> dict[str, list[str]]:
+    """{word: its "Also pronounced" readings, in display order} for the given words.
+
+    All of them by default (the page shows them all); with `taiwan` True or False only the ones that
+    search mode matches (_alternate_region).
+    """
     by_word: dict[str, list[str]] = defaultdict(list)
+    if not words or not _alternate_readings_ok():
+        return by_word
+    region = "" if taiwan is None else _alternate_region(taiwan)
     connection = _connect(ALTERNATE_READINGS_DB_PATH)
     try:
         for chunk in _chunks(words):
             placeholders = ",".join("?" * len(chunk))
             for word, reading in connection.execute(
-                f"SELECT word, pinyin FROM readings WHERE word IN ({placeholders}) ORDER BY word, position", chunk
+                f"SELECT word, pinyin FROM readings WHERE word IN ({placeholders}){region} ORDER BY word, position",
+                chunk,
             ):
                 by_word[word].append(reading)
     finally:
         connection.close()
+    return by_word
+
+
+def _alternate_search_on(connection: sqlite3.Connection) -> bool:
+    """True when a pinyin search on this connection can also match the "Also pronounced" readings.
+
+    Needs alternate_readings.sqlite attached as "alt" and built by the current builder (an old file
+    lacks the toneless/numeric columns the search reads). YABAI_ALTERNATE_SEARCH=0 turns it off.
+    """
+    return (
+        os.environ.get("YABAI_ALTERNATE_SEARCH", "1") != "0"
+        and getattr(connection, "_yabai_alt", False)
+        and _alternate_readings_ok()
+    )
+
+
+def _alternate_prefix_bounds(letters: str) -> tuple[str, str]:
+    """(low, high) so that `toneless >= low AND toneless < high` means "starts with letters".
+
+    A range instead of LIKE, so the NOCASE index on alt.readings(toneless) is always used.
+    """
+    return letters, letters + "￿"
+
+
+def _alternate_region(taiwan: bool, table: str = "") -> str:
+    """SQL condition on alt.readings for a search mode.
+
+    Mainland matches every "Also pronounced" reading, Taiwan ones too (maintainer, 2026-12-05: "lese" may
+    find 垃圾, whose page lists lè sè). A Taiwan reading that is NOT listed as an alternate (only derived as
+    a row's Taiwan reading) is still matched with the Taiwan toggle only. The Taiwan toggle leaves out the
+    Mainland-only readings (垃圾袋 lā jī dài); see build_alternate_readings.regions()."""
+    prefix = f"{table}." if table else ""
+    return f" AND {prefix}region <> 'cn'" if taiwan else ""
+
+
+def _alternate_where(taiwan: bool, table: str = "entries") -> str:
+    """WHERE term: the row's word has an "Also pronounced" reading starting with the query.
+
+    Two lookups through the indexes on traditional and simplified. Parameters: low, high, low, high.
+    """
+    lookup = f"SELECT word FROM alt.readings WHERE toneless >= ? AND toneless < ?{_alternate_region(taiwan)}"
+    return f"({table}.traditional IN ({lookup}) OR {table}.simplified IN ({lookup}))"
+
+
+def _alternate_row_test(comparison: str, taiwan: bool, table: str = "entries") -> str:
+    """ORDER BY term for one candidate row: one of its word's alternate readings passes `comparison`.
+
+    `comparison` is "= ?" (the whole reading, one parameter) or ">= ? AND toneless < ?" (starts with,
+    two parameters, see _alternate_prefix_bounds). Only words of two or more characters: a single
+    character's alternate readings are mostly rare literary ones (決 xuè, 殺 xiè, 余 xié), so those
+    rows rank after every word whose own reading matches (_alternate_single_penalty).
+    """
+    return (
+        f"(length({table}.simplified) > 1 AND EXISTS (SELECT 1 FROM alt.readings WHERE word IN "
+        f"({table}.traditional, {table}.simplified) AND toneless {comparison}{_alternate_region(taiwan)}))"
+    )
+
+
+# Added to the rank of a single character found only by an alternate reading (see _alternate_row_test):
+# 0 (whole reading) becomes 0.5, after the characters whose own reading is the query and before the
+# words that only start with it.
+_alternate_single_penalty = 0.5
+
+
+def _alternate_reading_rows(connection: sqlite3.Connection, letters: str, taiwan: bool) -> list[sqlite3.Row]:
+    """Main-search rows whose word has an "Also pronounced" reading starting with `letters`.
+
+    One row per (entry, alternate reading); `alt_numeric` is the alternate reading in tone numbers,
+    for _reading_rank. Ordered by id so the first row of a word is its main one.
+    """
+    low, high = _alternate_prefix_bounds(letters)
+    freq = _freq_rank_select("e.")
+    region = _alternate_region(taiwan, "a")
+    select = (
+        f"SELECT e.id AS id, e.simplified AS simplified, e.traditional AS traditional, "
+        f"a.numeric AS alt_numeric, {freq} AS freq_rank FROM alt.readings a JOIN entries e "
+    )
+    return _fetchall(
+        connection,
+        f"{select} ON e.traditional = a.word WHERE a.toneless >= ? AND a.toneless < ?{region} "
+        f"UNION {select} ON e.simplified = a.word WHERE a.toneless >= ? AND a.toneless < ?{region} "
+        "ORDER BY id",
+        (low, high, low, high),
+        "pinyin_alternate",
+    )
+
+
+def _attach_alternate_readings(entries: list[dict]) -> None:
+    """Read the precomputed, dictionary-independent alternate pronunciations in batches."""
+    words = sorted({entry[key] for entry in entries for key in ("traditional", "simplified") if entry.get(key)})
+    if not words:
+        return
+    by_word = _alternate_readings_of(words)
+    if not by_word:
+        return
     for entry in entries:
         if not entry.get("pinyin_no_tone"):
             readings = by_word.get(entry["traditional"]) or by_word.get(entry["simplified"])
@@ -3775,9 +3904,9 @@ def _decorate(entries: list[dict]) -> list[dict]:
                     break
             if entry.get("pinyin"):
                 break
-        if not entry.get("pinyin"):
-            # Last resort: compose the reading from single-character readings.
-            entry["pinyin"] = _compose_pinyin(entry["traditional"])
+        # A word no source gives a reading keeps none: no reading is made up from its characters (maintainer,
+        # 2026-12-05). It was composed here before, so bare Baidu headwords such as 醞釀腹稿 showed a reading
+        # no dictionary lists, and ranked as words without one while showing one.
     _attach_alternate_readings(entries)
 
     # Annotate "word (reading)" inside the definitions for the UI (furigana).
@@ -7547,6 +7676,25 @@ def rank_by_category(
 
     # The query side is the same for every row; compute it once.
     text, is_cjk, wildcard, client_key = _match_context(query)
+    # A pinyin search also matches the "Also pronounced" readings (the search found 垃圾 for "lese" through lè sè):
+    # a row whose shown reading misses the query is tiered by its alternate readings, so it is not pushed down to
+    # tier 3 below the words it outranked in the search.
+    alternates = (
+        _alternate_readings_of(words, taiwan=taiwan)
+        if client_key and wildcard is None and _alternate_readings_ok()
+        else {}
+    )
+
+    def alternate_tier(entry: dict) -> int | None:
+        readings = alternates.get(entry.get("traditional") or "", []) + alternates.get(entry.get("simplified") or "", [])
+        tiers = []
+        for reading in readings:
+            key = _client_toneless(reading)
+            if key == client_key:
+                tiers.append(1)
+            elif key.startswith(client_key):
+                tiers.append(2)
+        return min(tiers) if tiers else None
 
     def key(index: int) -> tuple[int, int, int]:
         entry = entries[index]
@@ -7558,12 +7706,10 @@ def rank_by_category(
         elif not defined:
             tier = 5 if has_reading else 6
         else:
-            tier = (
-                _match_tier_context(
-                    entry, text, is_cjk, wildcard, client_key, taiwan
-                )
-                or 3
-            )
+            tier = _match_tier_context(entry, text, is_cjk, wildcard, client_key, taiwan)
+            if alternates and (tier is None or tier == 3):
+                tier = alternate_tier(entry) or tier
+            tier = tier or 3
         # Category is the primary key, so it always beats the tier.
         if category1[index]:
             category = 1
@@ -7752,7 +7898,8 @@ def wildcard_search(
                 if regex is None:
                     return [], 0, False
                 pattern = _pinyin_wildcard_pattern(text)
-                use_tw = taiwan and _taiwan_ready()
+                cols = _reading_columns(taiwan)  # the row's own reading, or its pregenerated Taiwan one
+                use_tw = taiwan and _taiwan_ready() and not _entries_have_taiwan()
                 if use_tw:
                     candidates = connection.execute(
                         "SELECT entries.simplified AS simplified, "
@@ -7770,10 +7917,10 @@ def wildcard_search(
                     ).fetchall()
                 else:
                     candidates = connection.execute(
-                        "SELECT simplified, traditional, pinyin, pinyin_numeric, "
+                        f"SELECT simplified, traditional, pinyin, {cols['numeric']} AS pinyin_numeric, "
                         "english, english_normalized, "
                         f"{FREQ_RANK_COLUMN} AS freq_rank "
-                        "FROM entries WHERE pinyin_toneless LIKE ? ESCAPE '\\'",
+                        f"FROM entries WHERE {cols['toneless']} LIKE ? ESCAPE '\\'",
                         (pattern,),
                     ).fetchall()
                 matched = []
@@ -7794,7 +7941,8 @@ def wildcard_search(
                 rows = matched[offset : offset + limit]
                 pinyin_match = True
             else:
-                use_tw = taiwan and _taiwan_ready()
+                cols = _reading_columns(taiwan)  # the row's own reading, or its pregenerated Taiwan one
+                use_tw = taiwan and _taiwan_ready() and not _entries_have_taiwan()
                 pinyin_key = to_toneless(text)
                 pattern = _like_pattern(
                     "*".join(to_toneless(part) for part in text.split("*"))
@@ -7836,14 +7984,14 @@ def wildcard_search(
                         "*".join(to_toneless(part) for part in text.split("*"))
                     )
                     note_pattern = _like_pattern(f"*pr. [{pinyin_key}*")
-                    where = f"pinyin_toneless LIKE ? ESCAPE '\\' OR {_note_or()}"
+                    where = f"{cols['toneless']} LIKE ? ESCAPE '\\' OR {_note_or()}"
                     count_params = (pattern, note_pattern)
                     order = (
                         # Direct readings before note-only matches, then the whole
                         # reading, then frequency (a "Taiwan pr." note must not
                         # outrank a more common word with its own matching reading).
-                        "(pinyin_toneless LIKE ? ESCAPE '\\') DESC, "
-                        "(pinyin_toneless = ?) DESC"
+                        f"({cols['toneless']} LIKE ? ESCAPE '\\') DESC, "
+                        f"({cols['toneless']} = ?) DESC"
                         f"{freq_clause}, length(simplified), id"
                     )
                     order_params = (pattern, pinyin_key)
@@ -8464,7 +8612,11 @@ def _search_core(
         # TAIWAN reading (taiwan_readings.sqlite), so a word whose Taiwan reading
         # matches is fetched even if its mainland reading does not, and the other
         # way round. Without the table the rows' own readings are used (nothing is derived while serving).
-        use_tw = taiwan and _taiwan_ready()
+        # The reading matched and ranked: the row's own, or with the Taiwan toggle its pregenerated Taiwan reading
+        # (same queries, other column names). The per-query join is only for a table without the Taiwan columns.
+        cols = _reading_columns(taiwan)
+        toneless, numeric_col = cols["toneless"], cols["numeric"]
+        use_tw = taiwan and _taiwan_ready() and not _entries_have_taiwan()
         connection = connect()
         try:
             ranked: list[tuple] = []
@@ -8474,21 +8626,49 @@ def _search_core(
                 phases.append((contains, prefix))
             # The trigram index answers the same substring test as LIKE, but
             # only once the query has enough characters to form a trigram.
-            use_trigram = _has_cedict_trigram() and len(letters) >= 3
+            use_trigram = cols["trigram"] is not None and len(letters) >= 3
             tw_trigram = _taiwan_has_trigram() and len(letters) >= 3
+            # "Also pronounced" readings count as the word's own: zhu3jiao3 (or ㄓㄨˇ ㄐㄧㄠˇ) finds 主角
+            # (zhǔ jué, also zhǔ jiǎo). Matched in the prefix phase, one row per word, and only for a word
+            # none of whose own readings matched (血 for xue4 stays the xuè row).
+            use_alt = _alternate_search_on(connection)
+            own_words: set[str] = set()  # words ranked by one of their own readings
+            alt_words: set[str] = set()  # words ranked by an alternate reading
+
+            def add_alternates() -> None:
+                chosen: dict[str, tuple] = {}
+                for row in _alternate_reading_rows(connection, letters, taiwan):
+                    word = row["traditional"]
+                    if word in own_words or word in alt_words:
+                        continue
+                    rank = _reading_rank(row["alt_numeric"], letters, tones, boundaries)
+                    if rank is not None and len(row["simplified"]) == 1:
+                        rank += _alternate_single_penalty
+                    # Rows come in id order, so on a tie the word's first (main) row is kept.
+                    if rank is not None and (word not in chosen or rank < chosen[word][0]):
+                        chosen[word] = (
+                            rank,
+                            len(row["simplified"]),
+                            row["freq_rank"] if row["freq_rank"] is not None else 1 << 60,
+                            row["id"],
+                        )
+                alt_words.update(chosen)
+                ranked.extend(chosen.values())
+
             for pattern, exclude in phases:
                 if use_tw:
                     rows = _tw_cedict_rows(
                         connection, letters, pattern, exclude, tw_trigram
                     )
                     for row in rows:
-                        if row["id"] in seen_ids:
+                        if row["id"] in seen_ids or row["traditional"] in alt_words:
                             continue
                         seen_ids.add(row["id"])
                         rank = _reading_rank(
                             row["pinyin_numeric"], letters, tones, boundaries
                         )
                         if rank is not None:
+                            own_words.add(row["traditional"])
                             ranked.append(
                             (
                                 rank,
@@ -8498,6 +8678,8 @@ def _search_core(
                                 row["id"],
                             )
                         )
+                    if use_alt and exclude is None:
+                        add_alternates()
                     if len(ranked) >= limit:
                         break
                     continue
@@ -8505,30 +8687,30 @@ def _search_core(
                     # `letters` is plain a-z/ü, so no LIKE escaping is needed.
                     if exclude is None:
                         where = (
-                            "id IN (SELECT rowid FROM entries_fts_trigram "
-                            "WHERE pinyin_toneless LIKE ?)"
+                            f"id IN (SELECT rowid FROM {cols['trigram']} "
+                            f"WHERE {toneless} LIKE ?)"
                         )
                         params = (note, f"{letters}%", note_pattern)
                     else:
                         where = (
-                            "id IN (SELECT rowid FROM entries_fts_trigram "
-                            "WHERE pinyin_toneless LIKE ?) "
-                            "AND id NOT IN (SELECT rowid FROM entries_fts_trigram "
-                            "WHERE pinyin_toneless LIKE ?)"
+                            f"id IN (SELECT rowid FROM {cols['trigram']} "
+                            f"WHERE {toneless} LIKE ?) "
+                            f"AND id NOT IN (SELECT rowid FROM {cols['trigram']} "
+                            f"WHERE {toneless} LIKE ?)"
                         )
                         params = (note, f"%{letters}%", f"{letters}%", note_pattern)
                 elif exclude is None:
-                    where = "pinyin_toneless LIKE ? ESCAPE '\\'"
+                    where = f"{toneless} LIKE ? ESCAPE '\\'"
                     params = (note, pattern, note_pattern)
                 else:
                     where = (
-                        "pinyin_toneless LIKE ? ESCAPE '\\' "
-                        "AND pinyin_toneless NOT LIKE ? ESCAPE '\\'"
+                        f"{toneless} LIKE ? ESCAPE '\\' "
+                        f"AND {toneless} NOT LIKE ? ESCAPE '\\'"
                     )
                     params = (note, pattern, exclude, note_pattern)
                 rows = _fetchall(
                     connection,
-                    "SELECT id, simplified, traditional, pinyin, pinyin_numeric, "
+                    f"SELECT id, simplified, traditional, pinyin, {numeric_col} AS pinyin_numeric, "
                     "instr(english_normalized, ?) > 0 AS alt, "
                     f"{_freq_rank_select()} AS freq_rank FROM entries "
                     f"WHERE {where} OR {_note_or()}",
@@ -8536,7 +8718,7 @@ def _search_core(
                     "pinyin_lookup",
                 )
                 for row in rows:
-                    if row["id"] in seen_ids:
+                    if row["id"] in seen_ids or row["traditional"] in alt_words:
                         continue
                     seen_ids.add(row["id"])
                     numeric = row["pinyin_numeric"]
@@ -8544,6 +8726,7 @@ def _search_core(
                     if rank is None and row["alt"]:
                         rank = 0
                     if rank is not None:
+                        own_words.add(row["traditional"])
                         ranked.append(
                             (
                                 rank,
@@ -8553,6 +8736,8 @@ def _search_core(
                                 row["id"],
                             )
                         )
+                if use_alt and exclude is None:
+                    add_alternates()
                 if len(ranked) >= limit:
                     break
             # Same reading fit and length: the more frequent word first (用 before 佣),
@@ -8653,57 +8838,98 @@ def _search_core(
             freq_order = ", ".join(_freq_order())
             freq_clause = f", {freq_order}" if freq_order else ""
             note_pattern = _like_pattern(f"*pr. [{pinyin_key}*")
+            # The reading this search matches: the row's own, or with the Taiwan toggle its pregenerated Taiwan
+            # reading. Same queries for both regions, only the column names differ (_reading_columns).
+            cols = _reading_columns(taiwan)
+            toneless = cols["toneless"]
             # A plain Latin pinyin query can use the trigram index; a wildcard
             # or a short query stays on the LIKE scan.
             use_trigram = (
-                _has_cedict_trigram()
+                cols["trigram"] is not None
                 and not wildcard
                 and len(pinyin_key) >= 3
                 and re.fullmatch(r"[a-zü]+", pinyin_key) is not None
             )
             if use_trigram:
                 pinyin_clause = (
-                    "id IN (SELECT rowid FROM entries_fts_trigram "
-                    "WHERE pinyin_toneless LIKE ?)"
+                    f"id IN (SELECT rowid FROM {cols['trigram']} "
+                    f"WHERE {toneless} LIKE ?)"
                 )
                 pinyin_params = (f"{pinyin_key}%",)
                 direct_pattern = f"{pinyin_key}%"
             else:
-                pinyin_clause = "pinyin_toneless LIKE ? ESCAPE '\\'"
+                pinyin_clause = f"{toneless} LIKE ? ESCAPE '\\'"
                 pinyin_params = (pattern,)
                 direct_pattern = pattern
-            use_tw = taiwan and _taiwan_ready()
+            # The per-query join with taiwan_readings.sqlite: only for a search table built before the Taiwan
+            # columns existed.
+            use_tw = taiwan and _taiwan_ready() and not _entries_have_taiwan()
+            # The "Also pronounced" readings count as the word's own readings: "zhujiao" finds 主角
+            # (zhǔ jué, also zhǔ jiǎo) ranked like any word whose reading is zhujiao. Whole readings and
+            # readings that start with the query only; a wildcard pattern matches the rows' own readings.
+            use_alt = not wildcard and _alternate_search_on(connection)
+            low, high = _alternate_prefix_bounds(pinyin_key)
             if use_tw:
                 # Taiwan toggle: match the prefilled Taiwan reading of EVERY CEDICT
                 # row (a whole reading first, then readings that start with the
                 # query), so the candidates and the displayed reading agree.
                 tw_from, tw_where = _tw_entries_from()
+                # Two queries joined by UNION ALL, then one ORDER BY: the rows whose Taiwan reading matches
+                # (through the index on tw_toneless) and the rows whose alternate reading matches (through
+                # the indexes on traditional/simplified). One WHERE with "... OR alternate" kept SQLite from
+                # using either index: "shi" with the Taiwan toggle took 2.3 s instead of 50 ms.
+                columns = (
+                    "entries.id AS id, entries.simplified AS simplified, "
+                    "entries.traditional AS traditional, entries.pinyin AS pinyin, "
+                    "entries.english AS english, entries.english_normalized AS english_normalized"
+                )
+                freq_expr = _freq_rank_select("entries.")
+                if freq_expr == "NULL" and FREQ_DB_PATH.exists():
+                    freq_expr = "(SELECT rank FROM wordfreq.freq WHERE wordfreq.freq.word = entries.simplified)"
+                matched = (
+                    f"SELECT {columns}, (tw_toneless = ?) AS exact, {freq_expr} AS freq "
+                    f"FROM {tw_from} WHERE {tw_where} AND tw_toneless LIKE ? ESCAPE '\\'"
+                )
+                params: list = [pinyin_key, pattern]
+                if use_alt:
+                    matched += (
+                        f" UNION ALL SELECT {columns}, {_alternate_row_test('= ?', taiwan)} AS exact, "
+                        f"{freq_expr} AS freq FROM entries WHERE {_alternate_where(taiwan)}"
+                    )
+                    params += [pinyin_key, low, high, low, high]
                 rows = _fetchall(
                     connection,
-                    "SELECT entries.simplified AS simplified, "
-                    "entries.traditional AS traditional, entries.pinyin AS pinyin, "
-                    "entries.english AS english, "
-                    "entries.english_normalized AS english_normalized "
-                    f"FROM {tw_from} "
-                    f"WHERE {tw_where} AND tw_toneless LIKE ? ESCAPE '\\' "
-                    "ORDER BY (tw_toneless = ?) DESC"
-                    f"{freq_clause}, length(entries.simplified), entries.id LIMIT ?",
-                    (pattern, pinyin_key, limit),
+                    "SELECT simplified, traditional, pinyin, english, english_normalized "
+                    f"FROM ({matched}) "
+                    "ORDER BY exact DESC, freq IS NULL, freq, length(simplified), id LIMIT ?",
+                    (*params, limit),
                     "pinyin_lookup_taiwan",
                 )
             else:
+                alt_where = f" OR {_alternate_where(taiwan)}" if use_alt else ""
+                alt_direct = f" OR {_alternate_row_test('>= ? AND toneless < ?', taiwan)}" if use_alt else ""
+                alt_exact = f" OR {_alternate_row_test('= ?', taiwan)}" if use_alt else ""
                 rows = _fetchall(
                     connection,
                     "SELECT simplified, traditional, pinyin, english, english_normalized "
                     f"FROM entries WHERE {pinyin_clause} "
-                    f"OR {_note_or()} "
+                    f"OR {_note_or()}{alt_where} "
                     # Direct readings first, then the whole reading, then frequency.
                     # An alternate-pronunciation note ("Taiwan pr. [wei2]") must not
                     # outrank a more common word whose own reading is the query.
-                    "ORDER BY (pinyin_toneless LIKE ? ESCAPE '\\') DESC, "
-                    "(pinyin_toneless = ?) DESC"
+                    f"ORDER BY ({toneless} LIKE ? ESCAPE '\\'{alt_direct}) DESC, "
+                    f"({toneless} = ?{alt_exact}) DESC"
                     f"{freq_clause}, length(simplified), id LIMIT ?",
-                    (*pinyin_params, note_pattern, direct_pattern, pinyin_key, limit),
+                    (
+                        *pinyin_params,
+                        note_pattern,
+                        *((low, high, low, high) if use_alt else ()),
+                        direct_pattern,
+                        *((low, high) if use_alt else ()),
+                        pinyin_key,
+                        *((pinyin_key,) if use_alt else ()),
+                        limit,
+                    ),
                     "pinyin_lookup",
                 )
 
@@ -8743,12 +8969,12 @@ def _search_core(
                     contains_pattern = _like_pattern(f"*{pinyin_key}*")
                     if use_trigram:
                         contains_clause = (
-                            "id IN (SELECT rowid FROM entries_fts_trigram "
-                            "WHERE pinyin_toneless LIKE ?)"
+                            f"id IN (SELECT rowid FROM {cols['trigram']} "
+                            f"WHERE {toneless} LIKE ?)"
                         )
                         contains_params = (f"%{pinyin_key}%",)
                     else:
-                        contains_clause = "pinyin_toneless LIKE ? ESCAPE '\\'"
+                        contains_clause = f"{toneless} LIKE ? ESCAPE '\\'"
                         contains_params = (contains_pattern,)
                     contains_order = ", ".join(
                         _freq_order() + ["length(simplified)", "id"]
@@ -8757,7 +8983,7 @@ def _search_core(
                         connection,
                         "SELECT simplified, traditional, pinyin, english, english_normalized "
                         f"FROM entries WHERE {contains_clause} "
-                        "AND pinyin_toneless NOT LIKE ? ESCAPE '\\' "
+                        f"AND {toneless} NOT LIKE ? ESCAPE '\\' "
                         f"ORDER BY {contains_order} LIMIT ?",
                         (*contains_params, direct_pattern, limit),
                         "pinyin_contains",
@@ -8778,6 +9004,45 @@ def _search_core(
         def shown_reading(entry) -> str:
             return shown_tw.get((entry["traditional"], entry["pinyin"])) or entry["pinyin"] or ""
 
+        def own_match(entry) -> bool:
+            """The row's own (shown) reading contains the query, not just a note or an alternate reading."""
+            return wildcard or pinyin_key in to_toneless(shown_reading(entry)).replace(" ", "")
+
+        # A word found by its own reading keeps only that row: 血 for "xue" is the xuè row, not also
+        # the xiě row that lists xuě as an alternate. A word found only through an alternate reading
+        # or a note shows once, as its first (main) row.
+        own_words = {row["traditional"] for row in rows if own_match(row)}
+        other_words: set[str] = set()
+        # The alternate readings of the rows found without their own reading: they decide how such a
+        # row ranks below (_alt_rank) and whether it fits a pinned segmentation.
+        other_rows = [row for row in rows if not own_match(row)]
+        alternates = (
+            _alternate_readings_of(
+                sorted({row["traditional"] for row in other_rows} | {row["simplified"] for row in other_rows}),
+                taiwan=taiwan,
+            )
+            if other_rows and not wildcard
+            else {}
+        )
+
+        def alternate_rank(row) -> float | None:
+            """0 whole reading, 1 starts with the query: the best of the row's alternate readings.
+
+            A single character goes after the prefix matches (1.5, see _alternate_row_test), where the
+            ORDER BY above also put it.
+            """
+            ranks = [
+                0 if reading == pinyin_key else 1
+                for reading in (
+                    to_toneless(alt).replace(" ", "")
+                    for alt in alternates.get(row["traditional"], []) + alternates.get(row["simplified"], [])
+                )
+                if reading.startswith(pinyin_key)
+            ]
+            if not ranks:
+                return None
+            return 1.5 if len(row["simplified"]) == 1 else min(ranks)
+
         seen = set()
         entries = []
         for row in rows:
@@ -8788,15 +9053,26 @@ def _search_core(
             # search falls through to the English-definition path.
             if not is_standard_pinyin(row["pinyin"]):
                 continue
-            # A pinned segmentation must match the entry's own syllable split.
+            own = own_match(row)
+            if not own and (row["traditional"] in own_words or row["traditional"] in other_words):
+                continue
+            # A pinned segmentation must match the entry's own syllable split (or the split of the
+            # alternate reading it was found by).
             if len(segments) > 1 and not wildcard:
-                syllables = [to_toneless(part) for part in shown_reading(row).split()]
-                if syllables != segments:
+                splits = [shown_reading(row)]
+                if not own:
+                    splits += alternates.get(row["traditional"], []) + alternates.get(row["simplified"], [])
+                if not any([to_toneless(part) for part in reading.split()] == segments for reading in splits):
                     continue
+            if not own:
+                other_words.add(row["traditional"])
             key = (row["traditional"], row["pinyin"])
             if key not in seen:
                 seen.add(key)
-                entries.append(dict(row))
+                entry = dict(row)
+                if not own and (rank := alternate_rank(row)) is not None:
+                    entry["_alt_rank"] = rank  # read by pinyin_rank below, removed before returning
+                entries.append(entry)
         if part == "primary":
             source_rows = []
         else:
@@ -8831,6 +9107,8 @@ def _search_core(
                 _e.pop("_orig", None)
         if entries or source_rows:
             if part == "primary":
+                for _e in entries:
+                    _e.pop("_alt_rank", None)
                 return decorate(entries), True
 
             # Keep the CEDICT order intact. Source prefixes only move ahead of
@@ -8844,14 +9122,15 @@ def _search_core(
                 )
 
             def pinyin_rank(entry: dict) -> int:
-                # Ranked on the reading the row shows (the Taiwan one with the toggle), like the query matched it.
+                # Ranked on the reading the row shows (the Taiwan one with the toggle), like the query matched it,
+                # or on the "Also pronounced" reading it was found by (主角 for zhujiao ranks as a whole reading).
                 key = (entry.get("traditional") or "", entry.get("pinyin") or "")
                 reading = to_toneless(shown_tw.get(key) or entry.get("pinyin", ""))
                 if reading == pinyin_key:
                     return 0
                 if reading.startswith(pinyin_key):
                     return 1
-                return 2
+                return entry.get("_alt_rank", 2)
 
             # Prefer the reading with the most senses when rank and frequency
             # tie (德 should show dé before Dé), matching lookup()'s rule.
@@ -8899,9 +9178,10 @@ def _search_core(
                 + entries[insert_at:]
                 + source_contains
             )
-            for _e in decorated:
+            for _e in (*decorated, *entries):
                 _e.pop("_orig", None)
                 _e.pop("_sense_count", None)
+                _e.pop("_alt_rank", None)
             return decorated, True
 
     # Chinese: convert to simplified. A plain query matches anywhere in the word,

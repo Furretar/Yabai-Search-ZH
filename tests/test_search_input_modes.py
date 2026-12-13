@@ -183,6 +183,20 @@ def test_annotate_normalizes_variant_characters(client):
     assert tokens[0]["entries"][0]["pinyin"] == "shén me"
 
 
+@pytest.mark.parametrize(
+    "text, digits, reading",
+    [("後來沉潛了3年", "3", "sān"), ("等了20分鐘", "20", "èr shí"), ("我有３個蘋果", "３", "sān")],
+)
+def test_annotate_looks_up_digits_as_chinese_numerals(client, text, digits, reading):
+    """A number in digits is no headword: the parser looks it up as Chinese numerals (3 -> 三, 20 -> 二十),
+    keeping the digits as the shown text."""
+    response = client.post("/api/annotate", json={"text": text})
+    assert response.status_code == 200
+    token = next(token for token in response.json()["tokens"] if token["text"] == digits)
+    assert token["entries"]
+    assert token["entries"][0]["pinyin"] == reading
+
+
 @requires_moe
 def test_annotate_keeps_a_traditional_headword_together(client):
     """A traditional-only dictionary entry is not split in simplified input.
